@@ -36,13 +36,24 @@ jobs:
           distribution: "temurin"
           java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK Platform 35/36 & Build-Tools 36.1.0
+      - name: Configure Preinstalled Android SDK & Install Build-Tools 36.1.0
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-35" "platforms;android-36" "build-tools;36.1.0" "platform-tools"
+          ANDROID_SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${ANDROID_SDK}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK}" >> "$GITHUB_ENV"
+          SDKMGR="$(find "${ANDROID_SDK}/cmdline-tools" -type f -name sdkmanager 2>/dev/null | head -n 1 || true)"
+          if [ -z "${SDKMGR}" ]; then
+            echo "Downloading Android commandlinetools..."
+            mkdir -p "${ANDROID_SDK}/cmdline-tools"
+            curl -fsSL -o /tmp/cmdline-tools.zip "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
+            unzip -q /tmp/cmdline-tools.zip -d /tmp/ct
+            mv /tmp/ct/cmdline-tools "${ANDROID_SDK}/cmdline-tools/latest"
+            rm -rf /tmp/ct /tmp/cmdline-tools.zip
+            SDKMGR="${ANDROID_SDK}/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          yes | "${SDKMGR}" --sdk_root="${ANDROID_SDK}" --licenses >/dev/null || true
+          "${SDKMGR}" --sdk_root="${ANDROID_SDK}" "platforms;android-35" "platforms;android-36" "build-tools;36.1.0" "platform-tools"
+          ls -la "${ANDROID_SDK}/build-tools/36.1.0/apksigner"
 
       - name: Install Godot 4.8-stable & Export Templates
         run: |
@@ -73,16 +84,17 @@ jobs:
               -storepass android -keypass android \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
-          cat > "$HOME/.config/godot/editor_settings-4.8.tres" <<EOF
-          [gd_resource type="EditorSettings" format=3]
-
-          [resource]
-          export/android/android_sdk_path = "${ANDROID_SDK_ROOT}"
-          export/android/java_sdk_path = "${JAVA_HOME}"
-          export/android/debug_keystore = "${HOME}/.android/debug.keystore"
-          export/android/debug_keystore_pass = "android"
-          export/android/debug_keystore_user = "androiddebugkey"
-          EOF
+          printf '%s\n' \
+            '[gd_resource type="EditorSettings" format=3]' \
+            '' \
+            '[resource]' \
+            "export/android/android_sdk_path = \"${ANDROID_SDK_ROOT}\"" \
+            "export/android/java_sdk_path = \"${JAVA_HOME}\"" \
+            "export/android/debug_keystore = \"${HOME}/.android/debug.keystore\"" \
+            'export/android/debug_keystore_pass = "android"' \
+            'export/android/debug_keystore_user = "androiddebugkey"' \
+            > "$HOME/.config/godot/editor_settings-4.8.tres"
+          cat "$HOME/.config/godot/editor_settings-4.8.tres"
 
       - name: Import Godot project resources (headless)
         run: godot --headless --path . --import
@@ -91,12 +103,16 @@ jobs:
         run: |
           mkdir -p builds/android
           godot --headless --path . --export-debug "Android (Google Play)" builds/android/egysmash-googleplay-debug.apk
+          "${ANDROID_SDK_ROOT}/build-tools/36.1.0/apksigner" verify --print-certs builds/android/egysmash-googleplay-debug.apk
+          ls -lh builds/android/egysmash-googleplay-debug.apk
 
       - name: Export Huawei AppGallery (HMS) Debug APK
         if: github.event_name != 'workflow_dispatch' || inputs.export_huawei_apk == true
         run: |
           mkdir -p builds/huawei
           godot --headless --path . --export-debug "Huawei AppGallery (HMS)" builds/huawei/egysmash-huawei-debug.apk
+          "${ANDROID_SDK_ROOT}/build-tools/36.1.0/apksigner" verify --print-certs builds/huawei/egysmash-huawei-debug.apk
+          ls -lh builds/huawei/egysmash-huawei-debug.apk
 
       - name: Upload Android Debug APK Artifacts
         uses: actions/upload-artifact@v4
