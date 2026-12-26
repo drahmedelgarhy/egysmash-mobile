@@ -1,6 +1,6 @@
 class_name DestructiblePiece
 extends RigidBody3D
-## Physics-driven destructible object (can, colorBox, woodBox, glass jars, beams,
+## Physics-driven destructible object (can, coneCan, colorBox, woodBox, glass jars, beams,
 ## waveBlock, tntBarrel, goldTarget) running on Godot 4 Jolt Physics.
 
 signal piece_destroyed(piece: DestructiblePiece, reason: String)
@@ -9,6 +9,7 @@ signal tnt_detonated(piece: DestructiblePiece, origin: Vector3, blast_radius: fl
 var piece_id: String = ""
 var kind: String = "can"
 var color_name: String = "blue"
+var variant: String = "w1"
 var is_target: bool = true
 var max_hp: int = 1
 var hp: int = 1
@@ -18,12 +19,17 @@ var destroyed: bool = false
 var _ground_timer: float = 0.0
 var _damage_cooldown: float = 0.0
 var _visual_root: Node3D = null
+var _base_visual_scale: Vector3 = Vector3.ONE
+var _spark_node: Node3D = null
+var _jewel_node: Node3D = null
+var _anim_time: float = 0.0
 
 
 func setup(data: Dictionary, mesh_node: Node3D, col_shape: Shape3D, mat_phys: PhysicsMaterial) -> void:
 	piece_id = str(data.get("id", ""))
 	kind = str(data.get("kind", "can"))
 	color_name = str(data.get("color", "blue"))
+	variant = str(data.get("variant", "w1"))
 	is_target = bool(data.get("isTarget", kind != "tntBarrel"))
 	max_hp = maxi(1, int(data.get("hp", 1)))
 	hp = max_hp
@@ -43,9 +49,29 @@ func setup(data: Dictionary, mesh_node: Node3D, col_shape: Shape3D, mat_phys: Ph
 	add_child(col)
 
 	_visual_root = mesh_node
-	add_child(_visual_root)
+	if _visual_root != null:
+		_base_visual_scale = _visual_root.scale
+		add_child(_visual_root)
+		_spark_node = _visual_root.find_child("TntSpark", true, false) as Node3D
+		_jewel_node = _visual_root.find_child("RelicJewel", true, false) as Node3D
+	_anim_time = randf_range(0.0, TAU)
 
 	body_entered.connect(_on_body_entered)
+
+
+func _process(delta: float) -> void:
+	if destroyed:
+		return
+	if _spark_node != null and is_instance_valid(_spark_node):
+		_anim_time += delta * 14.0
+		var pulse := 0.82 + sin(_anim_time) * 0.24 + cos(_anim_time * 1.7) * 0.12
+		_spark_node.scale = Vector3.ONE * pulse
+		_spark_node.rotation.y += delta * 5.0
+	elif _jewel_node != null and is_instance_valid(_jewel_node):
+		_anim_time += delta * 3.2
+		_jewel_node.rotation.y += delta * 2.1
+		var j_pulse := 0.94 + sin(_anim_time) * 0.10
+		_jewel_node.scale = Vector3.ONE * j_pulse
 
 
 func _physics_process(delta: float) -> void:
@@ -83,9 +109,11 @@ func _on_body_entered(body: Node) -> void:
 
 	if is_glass_kind():
 		if is_projectile or rel_speed >= 2.8:
-			apply_damage(1, "shatter")
+			apply_damage(max_hp, "shatter")
 	elif is_projectile:
-		var dmg := 2 if (body.has_method("get_impact_damage") and int(body.call("get_impact_damage")) > 1) else 1
+		var dmg := 1
+		if body.has_method("get_impact_damage"):
+			dmg = maxi(1, int(body.call("get_impact_damage")))
 		apply_damage(dmg, "projectile_hit")
 	elif rel_speed >= 5.8:
 		apply_damage(1, "crush")
@@ -103,11 +131,11 @@ func apply_damage(amount: int, reason: String = "hit") -> void:
 	if hp <= 0:
 		destroy_piece(reason)
 	else:
-		# Subtle visual damage feedback on multi-HP wood/stone/gold pieces
+		# Subtle visual damage feedback on multi-HP wood/stone/gold pieces (always restores base scale)
 		if _visual_root != null:
 			var tw := create_tween()
-			tw.tween_property(_visual_root, "scale", _visual_root.scale * 0.90, 0.05)
-			tw.tween_property(_visual_root, "scale", _visual_root.scale, 0.09)
+			tw.tween_property(_visual_root, "scale", _base_visual_scale * 0.90, 0.05)
+			tw.tween_property(_visual_root, "scale", _base_visual_scale, 0.09)
 
 
 func destroy_piece(reason: String) -> void:

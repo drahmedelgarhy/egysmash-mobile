@@ -1,42 +1,80 @@
 class_name UiTheme
 extends RefCounted
-## Approved EGYSMASH Mobile Visual Theme & 3D-Depth UI Style Helpers.
-## Royal Blue (#12388c / #1b52cc), Rich Gold (#f5c028), Emerald Green (#12a858),
-## Cairo font, soft rounded 3D-depth panels/buttons, and RTL/LTR helpers.
+## Approved Sunlit Commercial EGYSMASH Mobile Visual Theme & 3D Glossy Style Helpers.
+## Vibrant Azure-Sky & Royal Blue (#1c78f5 / #0f4fc4), Rich Gold (#f7cb38),
+## Glossy Emerald (#1ec95c), Cairo font, crisp 3D-bevel pills, rounded clipping,
+## and RTL/LTR helpers.
 
-const ROYAL_BLUE_DEEP := Color("#0a1d4d")
-const ROYAL_BLUE_DARK := Color("#12388c")
-const ROYAL_BLUE := Color("#1b52cc")
-const ROYAL_BLUE_LIGHT := Color("#2e6ef5")
-const RICH_GOLD := Color("#f5c028")
-const GOLD_DEEP := Color("#b87b08")
-const EMERALD := Color("#12a858")
-const EMERALD_DARK := Color("#0b6f38")
-const RUBY := Color("#e02a46")
-const AMETHYST := Color("#7b32d4")
-const SLATE_DISABLED := Color(0.24, 0.30, 0.44, 0.85)
+const ROYAL_BLUE_DEEP := Color("#0d2d73")
+const ROYAL_BLUE_DARK := Color("#12429e")
+const ROYAL_BLUE := Color("#1a66e0")
+const ROYAL_BLUE_LIGHT := Color("#2ea3ff")
+const SKY_DOCK := Color(0.11, 0.56, 0.94, 0.98)
+const SKY_DOCK_ACTIVE := Color(0.24, 0.72, 0.99, 1.0)
+const SKY_TOP := Color("#1e82f5")
+const SKY_BOTTOM := Color("#0e3894")
 
-const PANEL_BG := Color(0.07, 0.16, 0.38, 0.96)
-const CARD_BG := Color(0.10, 0.22, 0.50, 0.96)
-const DOCK_BG := Color(0.06, 0.14, 0.36, 0.98)
+const RICH_GOLD := Color("#f7cb38")
+const GOLD_BRIGHT := Color("#ffe56e")
+const GOLD_DEEP := Color("#b87505")
 
-const TEXT_WHITE := Color(0.98, 0.99, 1.0)
-const TEXT_GOLD := Color(1.0, 0.86, 0.28)
-const TEXT_MUTED := Color(0.76, 0.85, 0.98)
+const EMERALD := Color("#1ec95c")
+const EMERALD_BRIGHT := Color("#36e074")
+const EMERALD_DARK := Color("#0c7d36")
+const EMERALD_OUTLINE := Color("#074d20")
+
+const RUBY := Color("#ef2d56")
+const RUBY_DARK := Color("#a11131")
+const AMETHYST := Color("#8b3cf5")
+const AMETHYST_DARK := Color("#541ca6")
+const ROSE_GIFT := Color("#f2498a")
+const ROSE_GIFT_DARK := Color("#b31c58")
+const AMBER_TILE := Color("#ffae19")
+const AMBER_TILE_DARK := Color("#c76f04")
+const CYAN_TILE := Color("#1eb5ff")
+const CYAN_TILE_DARK := Color("#0a6cd1")
+
+const SLATE_DISABLED := Color(0.28, 0.36, 0.52, 0.88)
+
+# Brighter sunlit sapphire surfaces for sub-screens (Rewards, Tournaments, Collection)
+const PANEL_BG := Color(0.08, 0.27, 0.62, 0.94)
+const CARD_BG := Color(0.11, 0.35, 0.74, 0.95)
+const DOCK_BG := Color(0.11, 0.56, 0.94, 0.98)
+const FROSTED_PILL_BG := Color(0.06, 0.24, 0.56, 0.74)
+
+const TEXT_WHITE := Color(1.0, 1.0, 1.0)
+const TEXT_GOLD := Color(1.0, 0.88, 0.32)
+const TEXT_MUTED := Color(0.84, 0.92, 1.0)
 
 const FONT_PATH := "res://assets/fonts/Cairo.ttf"
-static var _cached_font: Font = null
+static var _base_font: Font = null
+static var _font_cache: Dictionary = {}
 static var _tex_cache: Dictionary = {}
+static var _subscreen_grad_tex: GradientTexture2D = null
 
 
 static func get_cairo_font() -> Font:
-	if _cached_font != null:
-		return _cached_font
+	if _base_font != null:
+		return _base_font
 	if ResourceLoader.exists(FONT_PATH):
 		var res: Resource = ResourceLoader.load(FONT_PATH)
 		if res is Font:
-			_cached_font = res as Font
-	return _cached_font
+			_base_font = res as Font
+	return _base_font
+
+
+static func get_cairo_bold(weight: int = 800) -> Font:
+	if _font_cache.has(weight):
+		return _font_cache[weight] as Font
+	var base: Font = get_cairo_font()
+	if base == null:
+		return null
+	var fv := FontVariation.new()
+	fv.base_font = base
+	var wght_tag: int = TextServerManager.get_primary_interface().name_to_tag("wght")
+	fv.variation_opentype = {wght_tag: weight}
+	_font_cache[weight] = fv
+	return fv
 
 
 static func load_icon(path: String) -> Texture2D:
@@ -52,6 +90,41 @@ static func load_icon(path: String) -> Texture2D:
 		_tex_cache[path] = tex
 		return tex
 	return null
+
+
+static func get_vertical_gradient(top_col: Color, bottom_col: Color) -> GradientTexture2D:
+	var grad := Gradient.new()
+	grad.set_color(0, top_col)
+	grad.set_color(1, bottom_col)
+	var tex := GradientTexture2D.new()
+	tex.gradient = grad
+	tex.fill = GradientTexture2D.FILL_LINEAR
+	tex.fill_from = Vector2(0.5, 0.0)
+	tex.fill_to = Vector2(0.5, 1.0)
+	tex.width = 16
+	tex.height = 128
+	return tex
+
+
+static func get_subscreen_bg_texture() -> GradientTexture2D:
+	if _subscreen_grad_tex != null:
+		return _subscreen_grad_tex
+	var grad := Gradient.new()
+	grad.offsets = PackedFloat32Array([0.0, 0.42, 1.0])
+	grad.colors = PackedColorArray([
+		Color("#248eff"),
+		Color("#1459cf"),
+		Color("#0c3388"),
+	])
+	var tex := GradientTexture2D.new()
+	tex.gradient = grad
+	tex.fill = GradientTexture2D.FILL_LINEAR
+	tex.fill_from = Vector2(0.5, 0.0)
+	tex.fill_to = Vector2(0.5, 1.0)
+	tex.width = 32
+	tex.height = 256
+	_subscreen_grad_tex = tex
+	return _subscreen_grad_tex
 
 
 static func make_panel_style(
@@ -77,9 +150,9 @@ static func make_panel_style(
 	sb.content_margin_right = pad_h
 	sb.content_margin_top = pad_v
 	sb.content_margin_bottom = pad_v
-	sb.shadow_color = Color(0.02, 0.05, 0.14, 0.42)
-	sb.shadow_size = 8
-	sb.shadow_offset = Vector2(0.0, 4.0)
+	sb.shadow_color = Color(0.03, 0.10, 0.28, 0.36)
+	sb.shadow_size = 10
+	sb.shadow_offset = Vector2(0.0, 5.0)
 	return sb
 
 
@@ -89,15 +162,16 @@ static func make_button_style(
 	radius: int = 22,
 	depth: int = 6,
 	pad_h: int = 20,
-	pad_v: int = 12
+	pad_v: int = 12,
+	border_w: int = 3
 ) -> StyleBoxFlat:
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = bg
 	sb.border_color = border
-	sb.border_width_left = 2
-	sb.border_width_top = 2
-	sb.border_width_right = 2
-	sb.border_width_bottom = maxi(2, depth)
+	sb.border_width_left = border_w
+	sb.border_width_top = border_w
+	sb.border_width_right = border_w
+	sb.border_width_bottom = maxi(border_w, depth)
 	sb.corner_radius_top_left = radius
 	sb.corner_radius_top_right = radius
 	sb.corner_radius_bottom_left = radius
@@ -106,14 +180,115 @@ static func make_button_style(
 	sb.content_margin_right = pad_h
 	sb.content_margin_top = pad_v
 	sb.content_margin_bottom = pad_v + 2
-	sb.shadow_color = Color(0.02, 0.05, 0.16, 0.45)
+	sb.shadow_color = Color(0.02, 0.09, 0.26, 0.42)
 	sb.shadow_size = 6
-	sb.shadow_offset = Vector2(0.0, 3.0)
+	sb.shadow_offset = Vector2(0.0, 4.0)
 	return sb
 
 
-static func make_pill_style(bg: Color, border: Color = RICH_GOLD, radius: int = 20) -> StyleBoxFlat:
-	return make_button_style(bg, border, radius, 3, 14, 8)
+static func make_gloss_pill_style(
+	bg: Color,
+	border: Color = RICH_GOLD,
+	lip_color: Color = Color(0.02, 0.12, 0.34, 0.65),
+	radius: int = 28,
+	border_w: int = 3,
+	lip_offset: float = 5.0,
+	pad_h: int = 16,
+	pad_v: int = 8
+) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = border
+	sb.set_border_width_all(border_w)
+	sb.set_corner_radius_all(radius)
+	sb.content_margin_left = pad_h
+	sb.content_margin_right = pad_h
+	sb.content_margin_top = pad_v
+	sb.content_margin_bottom = pad_v
+	sb.shadow_color = lip_color
+	sb.shadow_size = 2
+	sb.shadow_offset = Vector2(0.0, lip_offset)
+	sb.anti_aliasing = true
+	return sb
+
+
+static func make_pill_style(bg: Color, border: Color = RICH_GOLD, radius: int = 24) -> StyleBoxFlat:
+	return make_gloss_pill_style(bg, border, Color(0.02, 0.09, 0.28, 0.55), radius, 3, 4.0, 14, 6)
+
+
+static func add_top_gloss(parent: Control, top_frac: float = 0.44, radius: int = 20, alpha: float = 0.26, inset_h: float = 8.0, inset_top: float = 5.0) -> Panel:
+	var sheen := Panel.new()
+	sheen.name = "GlossSheen"
+	sheen.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sheen.anchor_left = 0.0
+	sheen.anchor_right = 1.0
+	sheen.anchor_top = 0.0
+	sheen.anchor_bottom = top_frac
+	sheen.offset_left = inset_h
+	sheen.offset_right = -inset_h
+	sheen.offset_top = inset_top
+	sheen.offset_bottom = 0.0
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(1.0, 1.0, 1.0, alpha)
+	sb.corner_radius_top_left = radius
+	sb.corner_radius_top_right = radius
+	sb.corner_radius_bottom_left = maxi(6, int(radius * 0.55))
+	sb.corner_radius_bottom_right = maxi(6, int(radius * 0.55))
+	sb.anti_aliasing = true
+	sheen.add_theme_stylebox_override("panel", sb)
+	parent.add_child(sheen)
+	return sheen
+
+
+static func make_clipped_image(
+	texture_path: String,
+	min_size: Vector2,
+	radius: int = 24,
+	border_color: Color = RICH_GOLD,
+	border_w: int = 3,
+	stretch_mode: TextureRect.StretchMode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+) -> PanelContainer:
+	var frame := PanelContainer.new()
+	frame.custom_minimum_size = min_size
+	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	var frame_sb := StyleBoxFlat.new()
+	frame_sb.bg_color = ROYAL_BLUE_DEEP
+	frame_sb.border_color = border_color
+	frame_sb.set_border_width_all(border_w)
+	frame_sb.set_corner_radius_all(radius)
+	frame_sb.content_margin_left = float(border_w)
+	frame_sb.content_margin_right = float(border_w)
+	frame_sb.content_margin_top = float(border_w)
+	frame_sb.content_margin_bottom = float(border_w)
+	frame_sb.shadow_color = Color(0.02, 0.08, 0.25, 0.42)
+	frame_sb.shadow_size = 8
+	frame_sb.shadow_offset = Vector2(0.0, 4.0)
+	frame_sb.anti_aliasing = true
+	frame.add_theme_stylebox_override("panel", frame_sb)
+
+	var clip := Panel.new()
+	clip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	clip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	clip.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	clip.clip_children = CanvasItem.CLIP_CHILDREN_ONLY
+	var clip_sb := StyleBoxFlat.new()
+	clip_sb.bg_color = Color.WHITE
+	clip_sb.set_corner_radius_all(maxi(4, radius - border_w))
+	clip_sb.anti_aliasing = true
+	clip.add_theme_stylebox_override("panel", clip_sb)
+	frame.add_child(clip)
+
+	var tr := TextureRect.new()
+	tr.name = "ClippedTexture"
+	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tr.set_anchors_preset(Control.PRESET_FULL_RECT)
+	tr.texture = load_icon(texture_path)
+	tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	tr.stretch_mode = stretch_mode
+	clip.add_child(tr)
+
+	return frame
 
 
 static func apply_3d_button(
@@ -123,12 +298,15 @@ static func apply_3d_button(
 	font_size: int = 24,
 	radius: int = 22,
 	pad_h: int = 20,
-	pad_v: int = 12
+	pad_v: int = 12,
+	border_w: int = 3
 ) -> void:
-	var normal_sb: StyleBoxFlat = make_button_style(bg, border, radius, 6, pad_h, pad_v)
-	var hover_sb: StyleBoxFlat = make_button_style(bg.lightened(0.10), border, radius, 6, pad_h, pad_v)
-	var pressed_sb: StyleBoxFlat = make_button_style(bg.darkened(0.14), border, radius, 2, pad_h, pad_v)
-	var disabled_sb: StyleBoxFlat = make_button_style(SLATE_DISABLED, Color(0.45, 0.52, 0.68, 0.55), radius, 3, pad_h, pad_v)
+	var lip_col: Color = bg.darkened(0.45)
+	lip_col.a = 0.96
+	var normal_sb: StyleBoxFlat = make_gloss_pill_style(bg, border, lip_col, radius, border_w, 5.0, pad_h, pad_v)
+	var hover_sb: StyleBoxFlat = make_gloss_pill_style(bg.lightened(0.10), border.lightened(0.08), lip_col, radius, border_w, 5.0, pad_h, pad_v)
+	var pressed_sb: StyleBoxFlat = make_gloss_pill_style(bg.darkened(0.10), border, lip_col, radius, border_w, 2.0, pad_h, pad_v)
+	var disabled_sb: StyleBoxFlat = make_gloss_pill_style(SLATE_DISABLED, Color(0.55, 0.64, 0.80, 0.65), Color(0.14, 0.18, 0.28, 0.85), radius, maxi(2, border_w - 1), 3.0, pad_h, pad_v)
 
 	btn.add_theme_stylebox_override("normal", normal_sb)
 	btn.add_theme_stylebox_override("hover", hover_sb)
@@ -138,9 +316,11 @@ static func apply_3d_button(
 	btn.add_theme_color_override("font_color", TEXT_WHITE)
 	btn.add_theme_color_override("font_hover_color", TEXT_WHITE)
 	btn.add_theme_color_override("font_pressed_color", TEXT_WHITE)
-	btn.add_theme_color_override("font_disabled_color", Color(0.75, 0.80, 0.90, 0.85))
+	btn.add_theme_color_override("font_disabled_color", Color(0.88, 0.92, 0.98, 0.92))
+	btn.add_theme_color_override("font_outline_color", Color(bg.darkened(0.65).r, bg.darkened(0.65).g, bg.darkened(0.65).b, 0.82))
+	btn.add_theme_constant_override("outline_size", 0)
 	btn.add_theme_font_size_override("font_size", font_size)
-	var f: Font = get_cairo_font()
+	var f: Font = get_cairo_bold(800)
 	if f != null:
 		btn.add_theme_font_override("font", f)
 
@@ -149,28 +329,35 @@ static func style_label(
 	lbl: Label,
 	font_size: int = 24,
 	color: Color = TEXT_WHITE,
-	outline: bool = false
+	outline: bool = false,
+	outline_color: Color = ROYAL_BLUE_DEEP,
+	outline_size: int = 0
 ) -> void:
 	lbl.add_theme_font_size_override("font_size", font_size)
 	lbl.add_theme_color_override("font_color", color)
-	var f: Font = get_cairo_font()
+	var f: Font = get_cairo_bold(800 if outline else 600)
 	if f != null:
 		lbl.add_theme_font_override("font", f)
 	if outline:
-		lbl.add_theme_color_override("font_outline_color", ROYAL_BLUE_DEEP)
-		lbl.add_theme_constant_override("outline_size", 4)
+		var use_out: int = mini(outline_size, 2) if outline_size > 0 else 0
+		lbl.add_theme_color_override("font_outline_color", outline_color)
+		lbl.add_theme_constant_override("outline_size", use_out)
+		lbl.add_theme_color_override("font_shadow_color", Color(outline_color.r, outline_color.g, outline_color.b, 0.72))
+		lbl.add_theme_constant_override("shadow_offset_x", 0)
+		lbl.add_theme_constant_override("shadow_offset_y", 2)
+		lbl.add_theme_constant_override("shadow_outline_size", 4)
 
 
 static func apply_progress_style(bar: ProgressBar, fill_color: Color = EMERALD) -> void:
 	var bg_sb := StyleBoxFlat.new()
-	bg_sb.bg_color = Color(0.05, 0.11, 0.26, 0.95)
-	bg_sb.border_color = Color(0.24, 0.42, 0.78, 0.85)
+	bg_sb.bg_color = Color(0.04, 0.14, 0.36, 0.92)
+	bg_sb.border_color = Color(0.55, 0.80, 1.0, 0.85)
 	bg_sb.set_border_width_all(2)
 	bg_sb.set_corner_radius_all(12)
 
 	var fg_sb := StyleBoxFlat.new()
 	fg_sb.bg_color = fill_color
-	fg_sb.border_color = fill_color.lightened(0.25)
+	fg_sb.border_color = fill_color.lightened(0.32)
 	fg_sb.set_border_width_all(1)
 	fg_sb.set_corner_radius_all(10)
 
@@ -178,9 +365,58 @@ static func apply_progress_style(bar: ProgressBar, fill_color: Color = EMERALD) 
 	bar.add_theme_stylebox_override("fill", fg_sb)
 
 
+static func make_notif_badge(text: String = "!", bg_col: Color = RUBY) -> PanelContainer:
+	var badge := PanelContainer.new()
+	badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	badge.custom_minimum_size = Vector2(38.0, 38.0)
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg_col
+	sb.border_color = Color.WHITE
+	sb.set_border_width_all(3)
+	sb.set_corner_radius_all(20)
+	sb.content_margin_left = 4
+	sb.content_margin_right = 4
+	sb.content_margin_top = 0
+	sb.content_margin_bottom = 2
+	sb.shadow_color = Color(0.0, 0.0, 0.0, 0.45)
+	sb.shadow_size = 5
+	sb.shadow_offset = Vector2(0.0, 2.0)
+	sb.anti_aliasing = true
+	badge.add_theme_stylebox_override("panel", sb)
+
+	var lbl := Label.new()
+	lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lbl.text = text
+	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	lbl.add_theme_font_size_override("font_size", 22)
+	lbl.add_theme_color_override("font_color", TEXT_WHITE)
+	lbl.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.45))
+	lbl.add_theme_constant_override("shadow_offset_y", 1)
+	lbl.add_theme_constant_override("outline_size", 0)
+	var f: Font = get_cairo_bold(900)
+	if f != null:
+		lbl.add_theme_font_override("font", f)
+	badge.add_child(lbl)
+	return badge
+
+
+static func format_int(val: int) -> String:
+	var neg: bool = val < 0
+	var s: String = str(absi(val))
+	var out: String = ""
+	var count: int = 0
+	for i in range(s.length() - 1, -1, -1):
+		if count > 0 and count % 3 == 0:
+			out = "," + out
+		out = s[i] + out
+		count += 1
+	return ("-" + out) if neg else out
+
+
 static func build_app_theme() -> Theme:
 	var th := Theme.new()
-	var f: Font = get_cairo_font()
+	var f: Font = get_cairo_bold(700)
 	if f != null:
 		th.default_font = f
 	th.default_font_size = 24

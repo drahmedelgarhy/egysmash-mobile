@@ -33,6 +33,8 @@ const GLB_MAP := {
 	"lantern_post": "res://assets/kingdom/king_lantern_post.glb",
 }
 
+const PHARAOH_LION_GLB := "res://assets/kingdom/pharaoh_lion.glb"
+const NPC_GROUP_GLB := "res://assets/kingdom/egy_npc_group.glb"
 const FONT_PATH := "res://assets/fonts/Cairo.ttf"
 const PLAYER_MOVE_SPEED := 6.8
 const CITIZEN_COUNT := 12
@@ -83,7 +85,7 @@ var _is_dragging_ghost: bool = false
 var _joy_touch_id: int = -1
 var _joy_mouse_active: bool = false
 var _joy_vector: Vector2 = Vector2.ZERO
-var _joy_radius: float = 58.0
+var _joy_radius: float = 64.0
 
 # Scene containers & caches
 var _camera: Camera3D
@@ -99,11 +101,15 @@ var _glb_cache: Dictionary = {} # type_id -> PackedScene
 var _icon_cache: Dictionary = {} # path -> Texture2D
 var _building_nodes: Dictionary = {} # building_id -> Node3D
 var _selection_ring: MeshInstance3D
+var _soft_shadow_tex: Texture2D
 
 # Environment animated refs
 var _water_mat_nile: StandardMaterial3D
 var _water_mat_fountain: StandardMaterial3D
 var _fountain_jet: MeshInstance3D
+var _fountain_crystals: Array[Dictionary] = [] # { node, base_y, phase, is_center, mat, base_emit }
+var _fountain_ripples: Array[Dictionary] = [] # { node, mat, phase }
+var _fountain_sparkles: Array[Dictionary] = [] # { node, radius, speed, height, phase }
 var _lotus_blooms: Array[Dictionary] = [] # { node, base_y, phase }
 var _feluccas: Array[Dictionary] = [] # { node, speed, dir, z, x_offset, phase }
 var _lantern_bulbs: Array[StandardMaterial3D] = []
@@ -114,16 +120,28 @@ var _elapsed: float = 0.0
 # Player controller refs
 var _player_body: CharacterBody3D
 var _player_visual: Node3D
+var _player_model_root: Node3D
+var _player_torso: Node3D
+var _player_torso_rest_rot: Vector3 = Vector3.ZERO
+var _player_head: Node3D
+var _player_head_rest_rot: Vector3 = Vector3.ZERO
+var _player_arm_l: Node3D
+var _player_arm_l_rest_rot: Vector3 = Vector3.ZERO
+var _player_arm_r: Node3D
+var _player_arm_r_rest_rot: Vector3 = Vector3.ZERO
 var _player_legs: Array[Node3D] = []
 var _player_cape: Node3D
+var _player_cape_rest_rot: Vector3 = Vector3.ZERO
 var _player_tail: Node3D
+var _player_tail_rest_rot: Vector3 = Vector3.ZERO
+var _player_is_glb: bool = false
 var _player_yaw: float = PI
 var _player_walk_phase: float = 0.0
 var _player_save_timer: float = 0.0
 var _player_moved_dirty: bool = false
 
 # Citizens refs
-var _citizens: Array[Dictionary] = [] # { node, legs, target, speed, wait, phase, base_y }
+var _citizens: Array[Dictionary] = [] # { node, visual, legs, arms, torso, target, waypoints, speed, wait, phase, is_glb }
 
 # Build ghost refs
 var _ghost_root: Node3D
@@ -139,12 +157,15 @@ var _root_ctl: Control
 var _lbl_title: Label
 var _lbl_gold: Label
 var _lbl_gems: Label
+var _lbl_hearts: Label
 var _btn_home: Button
 var _btn_time: Button
+var _explore_dock: PanelContainer
 var _explore_bar: HBoxContainer
 var _btn_build: Button
 var _btn_arena: Button
 var _btn_collection: Button
+var _btn_dock_home: Button
 var _joystick_root: Control
 var _joy_knob: Panel
 var _inspect_card: PanelContainer
@@ -327,7 +348,10 @@ func _setup_camera_and_lighting() -> void:
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.72, 0.78, 0.86)
 	env.ambient_light_energy = 0.24
-	env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
+	if OS.has_feature("web"):
+		env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
+	else:
+		env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.tonemap_exposure = 0.72
 	env.fog_enabled = true
@@ -405,6 +429,197 @@ func _instantiate_glb(type_id: String) -> Node3D:
 	return null
 
 
+func _load_glb_path(cache_key: String, path: String) -> PackedScene:
+	if _glb_cache.has(cache_key):
+		var cached: Variant = _glb_cache[cache_key]
+		if cached is PackedScene:
+			return cached as PackedScene
+		return null
+	if not ResourceLoader.exists(path):
+		return null
+	var res: Resource = load(path)
+	if res is PackedScene:
+		_glb_cache[cache_key] = res
+		return res as PackedScene
+	return null
+
+
+func _instantiate_glb_path(cache_key: String, path: String) -> Node3D:
+	var scene: PackedScene = _load_glb_path(cache_key, path)
+	if scene == null:
+		return null
+	var inst: Node = scene.instantiate()
+	if inst is Node3D:
+		return inst as Node3D
+	if inst != null:
+		inst.queue_free()
+	return null
+
+
+func _compute_node_aabb(node: Node, include_root_xform: bool = false) -> Dictionary:
+	var state := {"valid": false, "min": Vector3.ZERO, "max": Vector3.ZERO}
+	var start_xf: Transform3D = (node as Node3D).transform if (include_root_xform and node is Node3D) else Transform3D.IDENTITY
+	_accumulate_mesh_aabb(node, start_xf, true, state)
+	var mn: Vector3 = state["min"] as Vector3
+	var mx: Vector3 = state["max"] as Vector3
+	return {
+		"valid": bool(state["valid"]),
+		"min": mn,
+		"max": mx,
+		"size": mx - mn,
+		"center": (mn + mx) * 0.5,
+	}
+
+
+func _accumulate_mesh_aabb(node: Node, parent_xf: Transform3D, is_root: bool, out: Dictionary) -> void:
+	var cur_xf: Transform3D = parent_xf
+	if not is_root and node is Node3D:
+		cur_xf = parent_xf * (node as Node3D).transform
+	if node is MeshInstance3D:
+		var mi: MeshInstance3D = node as MeshInstance3D
+		if mi.mesh != null:
+			var aabb: AABB = mi.mesh.get_aabb()
+			for i: int in range(8):
+				var corner: Vector3 = cur_xf * aabb.get_endpoint(i)
+				if not bool(out["valid"]):
+					out["min"] = corner
+					out["max"] = corner
+					out["valid"] = true
+				else:
+					out["min"] = (out["min"] as Vector3).min(corner)
+					out["max"] = (out["max"] as Vector3).max(corner)
+	for child: Node in node.get_children():
+		_accumulate_mesh_aabb(child, cur_xf, false, out)
+
+
+func _get_soft_shadow_texture() -> Texture2D:
+	if _soft_shadow_tex != null:
+		return _soft_shadow_tex
+	var size: int = 64
+	var img: Image = Image.create(size, size, false, Image.FORMAT_RGBA8)
+	var half: float = float(size - 1) * 0.5
+	for y: int in range(size):
+		for x: int in range(size):
+			var dx: float = (float(x) - half) / half
+			var dy: float = (float(y) - half) / half
+			var r: float = sqrt(dx * dx + dy * dy)
+			var a: float = clampf(1.0 - r, 0.0, 1.0)
+			a = a * a * 0.44
+			img.set_pixel(x, y, Color(0.08, 0.05, 0.02, a))
+	_soft_shadow_tex = ImageTexture.create_from_image(img)
+	return _soft_shadow_tex
+
+
+func _make_contact_shadow(radius: float, y_pos: float = 0.014) -> MeshInstance3D:
+	var shadow := MeshInstance3D.new()
+	var qm := PlaneMesh.new()
+	qm.size = Vector2(radius * 2.0, radius * 2.0)
+	var sm := StandardMaterial3D.new()
+	sm.albedo_texture = _get_soft_shadow_texture()
+	sm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	sm.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	qm.material = sm
+	shadow.mesh = qm
+	shadow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	shadow.position.y = y_pos
+	return shadow
+
+
+func _make_plaza_tile_texture() -> Texture2D:
+	var sz: int = 128
+	var img: Image = Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var base := Color(0.89, 0.81, 0.66)
+	var alt := Color(0.85, 0.77, 0.61)
+	var grout := Color(0.75, 0.66, 0.50)
+	for y: int in range(sz):
+		for x: int in range(sz):
+			var gx: int = x % 64
+			var gy: int = y % 64
+			var col: Color = base if (((x / 64) + (y / 64)) % 2 == 0) else alt
+			if gx <= 1 or gy <= 1 or gx >= 63 or gy >= 63:
+				col = grout
+			elif gx == 2 or gy == 2:
+				col = col.lightened(0.06)
+			else:
+				var noise: float = sin(float(x) * 0.23) * cos(float(y) * 0.19) * 0.014
+				col = Color(clampf(col.r + noise, 0.0, 1.0), clampf(col.g + noise * 0.9, 0.0, 1.0), clampf(col.b + noise * 0.7, 0.0, 1.0))
+			img.set_pixel(x, y, col)
+	var tex := ImageTexture.create_from_image(img)
+	return tex
+
+
+func _make_joy_pad_texture() -> Texture2D:
+	var sz: int = 256
+	var img: Image = Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var half: float = float(sz - 1) * 0.5
+	for y: int in range(sz):
+		for x: int in range(sz):
+			var dx: float = (float(x) - half) / half
+			var dy: float = (float(y) - half) / half
+			var r: float = sqrt(dx * dx + dy * dy)
+			if r > 1.0:
+				img.set_pixel(x, y, Color(0, 0, 0, 0))
+				continue
+			var ang: float = atan2(dy, dx)
+			var col := Color(0, 0, 0, 0)
+			if r >= 0.94:
+				# Crisp sunlit gold outer rim with soft anti-aliased edge
+				var rim_a: float = clampf((1.0 - r) * 32.0, 0.0, 1.0)
+				col = Color(0.98, 0.80, 0.24, 0.92 * rim_a)
+			elif r >= 0.91:
+				col = Color(1.0, 0.96, 0.80, 0.72)
+			else:
+				# Frosted sunlit glass disc
+				var grad: float = clampf(0.28 + (1.0 - r) * 0.14 - dy * 0.08, 0.20, 0.48)
+				col = Color(0.76, 0.80, 0.88, grad)
+				# Delicate concentric dashed ring matching approved reference
+				if absf(r - 0.65) < 0.014:
+					if fposmod(ang + PI, TAU / 24.0) < (TAU / 38.0):
+						col = Color(1.0, 0.98, 0.90, 0.72)
+			img.set_pixel(x, y, col)
+	return ImageTexture.create_from_image(img)
+
+
+func _make_joy_knob_texture() -> Texture2D:
+	var sz: int = 128
+	var img: Image = Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var half: float = float(sz - 1) * 0.5
+	for y: int in range(sz):
+		for x: int in range(sz):
+			var dx: float = (float(x) - half) / half
+			var dy: float = (float(y) - half) / half
+			var r: float = sqrt(dx * dx + dy * dy)
+			if r > 1.0:
+				img.set_pixel(x, y, Color(0, 0, 0, 0))
+				continue
+			var col := Color(0, 0, 0, 0)
+			if r >= 0.88:
+				var ea: float = clampf((1.0 - r) * 20.0, 0.0, 1.0)
+				col = Color(1.0, 0.97, 0.84, 0.96 * ea)
+			else:
+				# 3D sunlit radial golden orb gradient with upper-left specular dome
+				var sdx: float = dx + 0.12
+				var sdy: float = dy + 0.24
+				var sr: float = clampf(sqrt(sdx * sdx + sdy * sdy), 0.0, 1.2)
+				var glow: float = clampf(1.0 - sr * 0.85, 0.0, 1.0)
+				var r_c: float = lerpf(0.95, 1.0, glow)
+				var g_c: float = lerpf(0.64, 0.95, glow)
+				var b_c: float = lerpf(0.06, 0.56, glow * glow)
+				# Soft crisp glossy highlight crescent near top
+				var hx: float = dx * 1.15
+				var hy: float = (dy + 0.34) * 2.1
+				var hr: float = sqrt(hx * hx + hy * hy)
+				if hr < 0.72:
+					var ha: float = (1.0 - hr / 0.72) * 0.55
+					r_c = lerpf(r_c, 1.0, ha)
+					g_c = lerpf(g_c, 1.0, ha)
+					b_c = lerpf(b_c, 0.92, ha)
+				col = Color(r_c, g_c, b_c, 1.0)
+			img.set_pixel(x, y, col)
+	return ImageTexture.create_from_image(img)
+
+
 func _build_environment() -> void:
 	# 1. Vast golden Egyptian desert terrain
 	var desert := MeshInstance3D.new()
@@ -424,11 +639,14 @@ func _build_environment() -> void:
 	lawn.position = Vector3(-2.5, -0.07, 0.0)
 	_env_root.add_child(lawn)
 
-	# 3. Core Plaza sunlit limestone courtyard matching core_plaza [-17.5..13.5] x [-17.5..17.5]
+	# 3. Core Plaza sunlit travertine tile courtyard matching core_plaza [-17.5..13.5] x [-17.5..17.5]
 	var plaza := MeshInstance3D.new()
 	var p_mesh := BoxMesh.new()
 	p_mesh.size = Vector3(31.0, 0.06, 35.0)
-	p_mesh.material = _make_mat(Color(0.92, 0.83, 0.64), 0.78)
+	var p_mat := _make_mat(Color(0.96, 0.93, 0.88), 0.78)
+	p_mat.albedo_texture = _make_plaza_tile_texture()
+	p_mat.uv1_scale = Vector3(11.0, 12.5, 1.0)
+	p_mesh.material = p_mat
 	plaza.mesh = p_mesh
 	plaza.position = Vector3(-2.0, -0.03, 0.0)
 	_env_root.add_child(plaza)
@@ -440,33 +658,59 @@ func _build_environment() -> void:
 	_add_curb_strip(Vector3(-17.5, 0.03, 0.0), Vector3(0.55, 0.14, 35.4), curb_mat)
 	_add_curb_strip(Vector3(13.5, 0.03, 0.0), Vector3(0.55, 0.14, 35.4), curb_mat)
 
-	# Subtle mosaic radial medallion ring around central fountain
+	# Mosaic radial medallion ring around central fountain (matching approved Kingdom look)
 	var medallion := MeshInstance3D.new()
 	var med_mesh := CylinderMesh.new()
-	med_mesh.top_radius = 4.6
-	med_mesh.bottom_radius = 4.7
-	med_mesh.height = 0.02
-	med_mesh.radial_segments = 32
-	med_mesh.material = _make_mat(Color(0.84, 0.69, 0.44), 0.68)
+	med_mesh.top_radius = 4.65
+	med_mesh.bottom_radius = 4.75
+	med_mesh.height = 0.018
+	med_mesh.radial_segments = 48
+	med_mesh.material = _make_mat(Color(0.90, 0.82, 0.66), 0.72)
 	medallion.mesh = med_mesh
-	medallion.position = Vector3(0.0, 0.006, 0.0)
+	medallion.position = Vector3(0.0, 0.005, 0.0)
 	_env_root.add_child(medallion)
+
+	var gold_ring_mat: StandardMaterial3D = _make_mat(Color(0.96, 0.76, 0.18), 0.34, 0.62)
+	var gold_inner_ring := MeshInstance3D.new()
+	var gir_mesh := TorusMesh.new()
+	gir_mesh.inner_radius = 3.22
+	gir_mesh.outer_radius = 3.52
+	gir_mesh.material = gold_ring_mat
+	gold_inner_ring.mesh = gir_mesh
+	gold_inner_ring.position = Vector3(0.0, 0.014, 0.0)
+	gold_inner_ring.scale = Vector3(1.0, 0.14, 1.0)
+	_env_root.add_child(gold_inner_ring)
 
 	var lapis_ring := MeshInstance3D.new()
 	var lr_mesh := TorusMesh.new()
-	lr_mesh.inner_radius = 3.55
-	lr_mesh.outer_radius = 3.92
-	lr_mesh.material = _make_mat(Color(0.10, 0.34, 0.72), 0.55, 0.15)
+	lr_mesh.inner_radius = 3.52
+	lr_mesh.outer_radius = 3.96
+	lr_mesh.material = _make_mat(Color(0.08, 0.30, 0.76), 0.48, 0.16)
 	lapis_ring.mesh = lr_mesh
 	lapis_ring.position = Vector3(0.0, 0.015, 0.0)
 	lapis_ring.scale = Vector3(1.0, 0.14, 1.0)
 	_env_root.add_child(lapis_ring)
 
+	# Radial golden sun-ray spokes radiating from fountain to outer ring
+	var spoke_mat: StandardMaterial3D = _make_mat(Color(0.84, 0.71, 0.47), 0.72)
+	for s_i: int in range(8):
+		var sa: float = (TAU / 8.0) * float(s_i)
+		var spoke := MeshInstance3D.new()
+		var sp_bm := BoxMesh.new()
+		sp_bm.size = Vector3(0.28, 0.014, 4.35)
+		sp_bm.material = spoke_mat
+		spoke.mesh = sp_bm
+		spoke.position = Vector3(sin(sa) * 4.95, 0.010, cos(sa) * 4.95)
+		spoke.rotation.y = sa
+		_env_root.add_child(spoke)
+
 	# Royal North-South avenue carpet from fountain toward Royal Palace & south entrance
-	_add_curb_strip(Vector3(0.0, 0.012, -6.9), Vector3(2.8, 0.025, 6.2), _make_mat(Color(0.11, 0.35, 0.76), 0.55))
+	_add_curb_strip(Vector3(0.0, 0.012, -6.9), Vector3(2.8, 0.025, 6.2), _make_mat(Color(0.09, 0.31, 0.78), 0.52))
 	_add_curb_strip(Vector3(-1.45, 0.015, -6.9), Vector3(0.16, 0.03, 6.2), _make_mat(Color(0.96, 0.78, 0.22), 0.35, 0.75))
 	_add_curb_strip(Vector3(1.45, 0.015, -6.9), Vector3(0.16, 0.03, 6.2), _make_mat(Color(0.96, 0.78, 0.22), 0.35, 0.75))
-	_add_curb_strip(Vector3(0.0, 0.012, 9.6), Vector3(2.6, 0.025, 13.0), _make_mat(Color(0.86, 0.74, 0.52), 0.75))
+	_add_curb_strip(Vector3(0.0, 0.011, 9.6), Vector3(2.6, 0.018, 13.0), _make_mat(Color(0.80, 0.67, 0.45), 0.78))
+	_add_curb_strip(Vector3(-1.35, 0.013, 9.6), Vector3(0.14, 0.022, 13.0), _make_mat(Color(0.94, 0.76, 0.24), 0.42, 0.52))
+	_add_curb_strip(Vector3(1.35, 0.013, 9.6), Vector3(0.14, 0.022, 13.0), _make_mat(Color(0.94, 0.76, 0.24), 0.42, 0.52))
 
 	# Subtle dashed/outlined boundaries for expandable zones
 	var zone_mat: StandardMaterial3D = _make_mat(Color(0.95, 0.78, 0.28), 0.5, 0.4)
@@ -517,73 +761,216 @@ func _build_central_fountain() -> void:
 	fountain_root.name = "CentralFountain"
 	_env_root.add_child(fountain_root)
 
-	var glb: Node3D = _instantiate_glb("fountain")
+	_fountain_crystals.clear()
+	_fountain_ripples.clear()
+	_fountain_sparkles.clear()
+
+	var water_y: float = 0.74
+	var water_radius: float = 2.24
+	var crystal_top_y: float = 3.2
+
+	var glb: Node3D = _instantiate_glb("crystal_fountain")
 	if glb != null:
+		var raw_b: Dictionary = _compute_node_aabb(glb)
+		var raw_sz: Vector3 = raw_b["size"] as Vector3
+		var raw_mn: Vector3 = raw_b["min"] as Vector3
+		var raw_diam: float = maxf(0.1, maxf(raw_sz.x, raw_sz.z))
+		var target_diam: float = 5.4
+		var s: float = target_diam / raw_diam
+		glb.scale = Vector3.ONE * s
+		glb.position = Vector3(0.0, -raw_mn.y * s, 0.0)
 		fountain_root.add_child(glb)
+
+		# Upgrade fountain materials & collect crystal spires for bob/spin/shimmer animation
+		var stack: Array[Node] = [glb]
+		var crys_idx: int = 0
+		while not stack.is_empty():
+			var cur: Node = stack.pop_back()
+			if cur is MeshInstance3D:
+				var mi: MeshInstance3D = cur as MeshInstance3D
+				if mi.mesh != null:
+					var m_count: int = mi.mesh.get_surface_count()
+					var is_crystal: bool = false
+					var crystal_mat: StandardMaterial3D = null
+					var mat_name_low: String = ""
+					for si: int in range(m_count):
+						var orig_m: Material = mi.mesh.surface_get_material(si)
+						if orig_m is StandardMaterial3D:
+							var sm_orig: StandardMaterial3D = orig_m as StandardMaterial3D
+							var mname: String = sm_orig.resource_name
+							mat_name_low = mname.to_lower()
+							if mname == "K_Water":
+								mi.set_surface_override_material(si, _water_mat_fountain)
+								var wb: Dictionary = _compute_node_aabb(mi, true)
+								if bool(wb["valid"]):
+									var wmax: Vector3 = wb["max"] as Vector3
+									var wsz: Vector3 = wb["size"] as Vector3
+									water_y = (wmax.y * s) + glb.position.y
+									water_radius = maxf(wsz.x, wsz.z) * 0.5 * s
+							elif mname == "K_CyanGlow":
+								var cm_dup: StandardMaterial3D = sm_orig.duplicate() as StandardMaterial3D
+								cm_dup.albedo_color = Color(0.14, 0.82, 0.98, 0.94)
+								cm_dup.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+								cm_dup.roughness = 0.08
+								cm_dup.metallic = 0.24
+								cm_dup.emission_enabled = true
+								cm_dup.emission = Color(0.08, 0.72, 0.94)
+								cm_dup.emission_energy_multiplier = 0.36
+								mi.set_surface_override_material(si, cm_dup)
+								is_crystal = true
+								crystal_mat = cm_dup
+							elif mname == "K_AmethystGlow":
+								var am_dup: StandardMaterial3D = sm_orig.duplicate() as StandardMaterial3D
+								am_dup.albedo_color = Color(0.76, 0.34, 0.96, 0.94)
+								am_dup.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+								am_dup.roughness = 0.08
+								am_dup.metallic = 0.24
+								am_dup.emission_enabled = true
+								am_dup.emission = Color(0.66, 0.22, 0.90)
+								am_dup.emission_energy_multiplier = 0.30
+								mi.set_surface_override_material(si, am_dup)
+								is_crystal = true
+								crystal_mat = am_dup
+							elif mname == "K_Gold":
+								var gm_dup: StandardMaterial3D = sm_orig.duplicate() as StandardMaterial3D
+								gm_dup.albedo_color = Color(1.0, 0.80, 0.18)
+								gm_dup.metallic = 0.45
+								gm_dup.roughness = 0.22
+								gm_dup.emission_enabled = true
+								gm_dup.emission = Color(0.95, 0.68, 0.10)
+								gm_dup.emission_energy_multiplier = 0.14
+								mi.set_surface_override_material(si, gm_dup)
+							elif mname == "K_Marble":
+								var mb_dup: StandardMaterial3D = sm_orig.duplicate() as StandardMaterial3D
+								mb_dup.albedo_color = Color(0.92, 0.85, 0.72)
+								mb_dup.roughness = 0.36
+								mi.set_surface_override_material(si, mb_dup)
+					if is_crystal:
+						var cb: Dictionary = _compute_node_aabb(mi, true)
+						var cmax: Vector3 = cb["max"] as Vector3
+						var cctr: Vector3 = cb["center"] as Vector3
+						var is_ctr: bool = (absf(cctr.x) < 0.08 and absf(cctr.z) < 0.08 and cmax.y > 1.8)
+						if is_ctr:
+							# Slightly trim tall central spire so the Royal Palace doorway reads clearly behind it
+							mi.scale.y *= 0.68
+							mi.position.y *= 0.72
+							cmax.y = cmax.y * 0.68
+						var c_world_y_max: float = (cmax.y * s) + glb.position.y
+						crystal_top_y = maxf(crystal_top_y, c_world_y_max)
+						_fountain_crystals.append({
+							"node": mi,
+							"base_y": mi.position.y,
+							"phase": float(crys_idx) * 0.92,
+							"is_center": is_ctr,
+							"mat": crystal_mat,
+							"base_emit": 0.36 if mat_name_low.contains("cyan") else 0.30,
+						})
+						crys_idx += 1
+			for child: Node in cur.get_children():
+				stack.append(child)
 	else:
 		var base := MeshInstance3D.new()
 		var cm := CylinderMesh.new()
 		cm.top_radius = 2.6
-		cm.bottom_radius = 2.8
-		cm.height = 0.85
+		cm.bottom_radius = 2.7
+		cm.height = 0.74
 		cm.material = _make_mat(Color(0.88, 0.77, 0.56), 0.72)
 		base.mesh = cm
-		base.position.y = 0.425
+		base.position.y = 0.37
 		fountain_root.add_child(base)
 
-	# Lower basin raised turquoise water disc at y = 0.725
+	# Shimmering raised turquoise water overlay disc right at basin water level
 	var lower_water := MeshInstance3D.new()
 	var lw_mesh := CylinderMesh.new()
-	lw_mesh.top_radius = 2.18
-	lw_mesh.bottom_radius = 2.18
-	lw_mesh.height = 0.06
-	lw_mesh.radial_segments = 32
+	lw_mesh.top_radius = water_radius - 0.04
+	lw_mesh.bottom_radius = water_radius - 0.04
+	lw_mesh.height = 0.03
+	lw_mesh.radial_segments = 40
 	lw_mesh.material = _water_mat_fountain
 	lower_water.mesh = lw_mesh
-	lower_water.position = Vector3(0.0, 0.725, 0.0)
+	lower_water.position = Vector3(0.0, water_y - 0.004, 0.0)
 	fountain_root.add_child(lower_water)
 
-	# Upper tier raised turquoise water disc at y = 2.13
-	var upper_water := MeshInstance3D.new()
-	var uw_mesh := CylinderMesh.new()
-	uw_mesh.top_radius = 0.88
-	uw_mesh.bottom_radius = 0.88
-	uw_mesh.height = 0.05
-	uw_mesh.radial_segments = 24
-	uw_mesh.material = _water_mat_fountain
-	upper_water.mesh = uw_mesh
-	upper_water.position = Vector3(0.0, 2.13, 0.0)
-	fountain_root.add_child(upper_water)
+	# Animated water ripple rings radiating gently above the turquoise basin
+	for r_i: int in range(2):
+		var ring_mat := StandardMaterial3D.new()
+		ring_mat.albedo_color = Color(0.82, 0.98, 1.0, 0.65)
+		ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		var ring := MeshInstance3D.new()
+		var r_tor := TorusMesh.new()
+		r_tor.inner_radius = 0.96
+		r_tor.outer_radius = 1.02
+		r_tor.rings = 32
+		r_tor.ring_segments = 8
+		r_tor.material = ring_mat
+		ring.mesh = r_tor
+		ring.position = Vector3(0.0, water_y + 0.022, 0.0)
+		ring.scale = Vector3(1.0, 0.14, 1.0)
+		ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		fountain_root.add_child(ring)
+		_fountain_ripples.append({
+			"node": ring,
+			"mat": ring_mat,
+			"phase": float(r_i) * 0.5,
+		})
 
-	# Animated shimmering central water jet plume
+	# Subtle magical shimmering mist plume rising near crystal apex
 	_fountain_jet = MeshInstance3D.new()
 	var jet_mesh := CylinderMesh.new()
-	jet_mesh.top_radius = 0.24
-	jet_mesh.bottom_radius = 0.09
-	jet_mesh.height = 1.05
-	jet_mesh.material = _make_mat(Color(0.58, 0.94, 1.0, 0.72), 0.08, 0.0, Color(0.45, 0.90, 1.0), 0.55)
-	(jet_mesh.material as StandardMaterial3D).transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	jet_mesh.top_radius = 0.28
+	jet_mesh.bottom_radius = 0.08
+	jet_mesh.height = 0.85
+	var jet_mat: StandardMaterial3D = _make_mat(Color(0.62, 0.96, 1.0, 0.42), 0.08, 0.0, Color(0.45, 0.92, 1.0), 0.85)
+	jet_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	jet_mesh.material = jet_mat
 	_fountain_jet.mesh = jet_mesh
-	_fountain_jet.position = Vector3(0.0, 2.65, 0.0)
+	_fountain_jet.position = Vector3(0.0, minf(crystal_top_y + 0.25, 4.35), 0.0)
+	_fountain_jet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	fountain_root.add_child(_fountain_jet)
 
-	# 8 blooming coral-pink & gold lotus petals floating on lower basin
+	# 10 orbiting cyan & gold water-ring sparkle motes
+	var spark_cyan: StandardMaterial3D = _make_mat(Color(0.65, 0.98, 1.0), 0.05, 0.0, Color(0.45, 0.95, 1.0), 2.2)
+	spark_cyan.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var spark_gold: StandardMaterial3D = _make_mat(Color(1.0, 0.92, 0.46), 0.05, 0.0, Color(1.0, 0.84, 0.28), 2.0)
+	spark_gold.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var spark_mesh := SphereMesh.new()
+	spark_mesh.radius = 0.055
+	spark_mesh.height = 0.11
+	spark_mesh.radial_segments = 8
+	spark_mesh.rings = 4
+	for sp_i: int in range(10):
+		var sp := MeshInstance3D.new()
+		sp.mesh = spark_mesh
+		sp.material_override = spark_cyan if (sp_i % 2 == 0) else spark_gold
+		sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		fountain_root.add_child(sp)
+		_fountain_sparkles.append({
+			"node": sp,
+			"radius": 1.35 + float(sp_i % 3) * 0.38,
+			"speed": (0.75 + float(sp_i % 4) * 0.22) * (1.0 if sp_i % 2 == 0 else -1.0),
+			"height": water_y + 0.25 + float(sp_i % 5) * 0.52,
+			"phase": float(sp_i) * (TAU / 10.0),
+		})
+
+	# 8 blooming coral-pink & gold lotus petals floating around outer basin water ring
 	var pad_mat: StandardMaterial3D = _make_mat(Color(0.14, 0.56, 0.28), 0.72)
-	var petal_mat: StandardMaterial3D = _make_mat(Color(0.98, 0.44, 0.58), 0.42, 0.0, Color(0.95, 0.35, 0.50), 0.16)
-	var gold_mat: StandardMaterial3D = _make_mat(Color(1.0, 0.84, 0.18), 0.26, 0.78, Color(1.0, 0.78, 0.12), 0.25)
+	var petal_mat: StandardMaterial3D = _make_mat(Color(0.98, 0.44, 0.62), 0.40, 0.0, Color(0.95, 0.35, 0.54), 0.18)
+	var gold_mat: StandardMaterial3D = _make_mat(Color(1.0, 0.84, 0.18), 0.24, 0.78, Color(1.0, 0.78, 0.12), 0.22)
 
 	for i: int in range(8):
-		var angle: float = (TAU / 8.0) * float(i) + 0.18
-		var rad: float = 1.48 if (i % 2 == 0) else 1.28
+		var angle: float = (TAU / 8.0) * float(i) + 0.22
+		var rad: float = 1.94 if (i % 2 == 0) else 1.80
 		var lotus := Node3D.new()
 		lotus.name = "LotusBloom_%d" % i
-		lotus.position = Vector3(cos(angle) * rad, 0.76, sin(angle) * rad)
+		lotus.position = Vector3(cos(angle) * rad, water_y + 0.032, sin(angle) * rad)
 		lotus.rotation.y = -angle
+		lotus.scale = Vector3.ONE * 0.82
 
 		var pad := MeshInstance3D.new()
 		var pm := CylinderMesh.new()
-		pm.top_radius = 0.28
-		pm.bottom_radius = 0.28
+		pm.top_radius = 0.27
+		pm.bottom_radius = 0.27
 		pm.height = 0.025
 		pm.radial_segments = 12
 		pm.material = pad_mat
@@ -615,7 +1002,7 @@ func _build_central_fountain() -> void:
 		fountain_root.add_child(lotus)
 		_lotus_blooms.append({
 			"node": lotus,
-			"base_y": 0.76,
+			"base_y": water_y + 0.032,
 			"phase": float(i) * 0.78,
 		})
 
@@ -1039,9 +1426,9 @@ func _build_player_lion() -> void:
 	var p_col := CollisionShape3D.new()
 	var cap := CapsuleShape3D.new()
 	cap.radius = float(schema.player_radius)
-	cap.height = 1.9
+	cap.height = 2.05
 	p_col.shape = cap
-	p_col.position.y = 0.95
+	p_col.position.y = 1.025
 	_player_body.add_child(p_col)
 
 	_player_visual = Node3D.new()
@@ -1049,28 +1436,104 @@ func _build_player_lion() -> void:
 	_player_visual.rotation.y = _player_yaw
 	_player_body.add_child(_player_visual)
 
+	# Soft radial ground contact shadow disc beneath the paws
+	_player_visual.add_child(_make_contact_shadow(0.68, 0.016))
+
+	_player_legs.clear()
+	_player_torso = null
+	_player_head = null
+	_player_arm_l = null
+	_player_arm_r = null
+	_player_cape = null
+	_player_tail = null
+	_player_is_glb = false
+
+	_player_model_root = Node3D.new()
+	_player_model_root.name = "LionModelRoot"
+	_player_visual.add_child(_player_model_root)
+
+	var lion_glb: Node3D = _instantiate_glb_path("pharaoh_lion", PHARAOH_LION_GLB)
+	if lion_glb != null:
+		_player_is_glb = true
+		var b: Dictionary = _compute_node_aabb(lion_glb)
+		var sz: Vector3 = b["size"] as Vector3
+		var mn: Vector3 = b["min"] as Vector3
+		var raw_h: float = maxf(0.1, sz.y)
+		var target_h: float = 2.05
+		var s: float = target_h / raw_h
+		lion_glb.scale = Vector3.ONE * s
+		# Ground feet cleanly at y=0.0 while keeping body pivot centered at XZ=(0,0)
+		lion_glb.position = Vector3(0.0, -mn.y * s, 0.0)
+		_enrich_lion_materials(lion_glb)
+		_player_model_root.add_child(lion_glb)
+
+		_player_torso = lion_glb.find_child("Lion_Torso", true, false) as Node3D
+		_player_head = lion_glb.find_child("Lion_Head", true, false) as Node3D
+		_player_arm_l = lion_glb.find_child("Lion_ArmL", true, false) as Node3D
+		_player_arm_r = lion_glb.find_child("Lion_ArmR", true, false) as Node3D
+		_player_cape = lion_glb.find_child("Lion_Cape", true, false) as Node3D
+		_player_tail = lion_glb.find_child("Lion_Tail", true, false) as Node3D
+		if _player_torso != null:
+			_player_torso_rest_rot = _player_torso.rotation
+		if _player_head != null:
+			_player_head_rest_rot = _player_head.rotation
+		if _player_arm_l != null:
+			_player_arm_l_rest_rot = _player_arm_l.rotation
+		if _player_arm_r != null:
+			_player_arm_r_rest_rot = _player_arm_r.rotation
+		if _player_cape != null:
+			_player_cape_rest_rot = _player_cape.rotation
+		if _player_tail != null:
+			_player_tail_rest_rot = _player_tail.rotation
+	else:
+		_build_procedural_lion_fallback(_player_model_root)
+
+	add_child(_player_body)
+
+
+func _enrich_lion_materials(root_node: Node) -> void:
+	var stack: Array[Node] = [root_node]
+	while not stack.is_empty():
+		var cur: Node = stack.pop_back()
+		if cur is MeshInstance3D:
+			var mi: MeshInstance3D = cur as MeshInstance3D
+			if mi.mesh != null:
+				for si: int in range(mi.mesh.get_surface_count()):
+					var orig_m: Material = mi.mesh.surface_get_material(si)
+					if orig_m is StandardMaterial3D:
+						var sm: StandardMaterial3D = (orig_m as StandardMaterial3D).duplicate() as StandardMaterial3D
+						match sm.resource_name:
+							"Lion_CapeRoyal":
+								sm.albedo_color = Color(0.08, 0.24, 0.68)
+								sm.roughness = 0.62
+								sm.cull_mode = BaseMaterial3D.CULL_DISABLED
+							"Lion_Lapis":
+								sm.albedo_color = Color(0.09, 0.30, 0.78)
+								sm.metallic = 0.16
+								sm.roughness = 0.30
+							"Lion_Gold":
+								sm.albedo_color = Color(1.0, 0.80, 0.20)
+								sm.metallic = 0.45
+								sm.roughness = 0.20
+								sm.emission_enabled = true
+								sm.emission = Color(0.95, 0.68, 0.10)
+								sm.emission_energy_multiplier = 0.14
+							"Lion_FurGold":
+								sm.albedo_color = Color(0.92, 0.68, 0.28)
+								sm.roughness = 0.56
+							"Lion_ManeAmber":
+								sm.albedo_color = Color(0.74, 0.42, 0.14)
+								sm.roughness = 0.66
+						mi.set_surface_override_material(si, sm)
+		for child: Node in cur.get_children():
+			stack.append(child)
+
+
+func _build_procedural_lion_fallback(holder: Node3D) -> void:
 	var fur_gold: StandardMaterial3D = _make_mat(Color(0.93, 0.69, 0.24), 0.62)
 	var mane_mat: StandardMaterial3D = _make_mat(Color(0.68, 0.36, 0.12), 0.78)
 	var lapis_mat: StandardMaterial3D = _make_mat(Color(0.08, 0.26, 0.72), 0.42, 0.22)
 	var royal_gold: StandardMaterial3D = _make_mat(Color(1.0, 0.82, 0.18), 0.24, 0.85)
-	var cape_mat: StandardMaterial3D = _make_mat(Color(0.78, 0.12, 0.20), 0.68)
-	cape_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	var white_mat: StandardMaterial3D = _make_mat(Color(0.96, 0.94, 0.88), 0.6)
-	var dark_mat: StandardMaterial3D = _make_mat(Color(0.10, 0.08, 0.08), 0.3)
-
-	# Ground contact shadow disc
-	var shadow := MeshInstance3D.new()
-	var shm := CylinderMesh.new()
-	shm.top_radius = 0.62
-	shm.bottom_radius = 0.62
-	shm.height = 0.015
-	shm.material = _make_mat(Color(0.08, 0.06, 0.04, 0.32), 1.0)
-	(shm.material as StandardMaterial3D).transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	shadow.mesh = shm
-	shadow.position.y = 0.02
-	_player_visual.add_child(shadow)
-
-	# Torso (upright stylized heroic Pharaoh Lion)
 	var torso := MeshInstance3D.new()
 	var t_mesh := CapsuleMesh.new()
 	t_mesh.radius = 0.36
@@ -1078,307 +1541,224 @@ func _build_player_lion() -> void:
 	t_mesh.material = fur_gold
 	torso.mesh = t_mesh
 	torso.position.y = 0.98
-	_player_visual.add_child(torso)
-
-	# Royal white kilt (shendyt) with gold belt
-	var kilt := MeshInstance3D.new()
-	var km := CylinderMesh.new()
-	km.top_radius = 0.37
-	km.bottom_radius = 0.44
-	km.height = 0.44
-	km.material = white_mat
-	kilt.mesh = km
-	kilt.position.y = 0.68
-	_player_visual.add_child(kilt)
-
-	var belt := MeshInstance3D.new()
-	var blm := TorusMesh.new()
-	blm.inner_radius = 0.32
-	blm.outer_radius = 0.40
-	blm.material = royal_gold
-	belt.mesh = blm
-	belt.position.y = 0.89
-	belt.scale = Vector3(1.0, 0.45, 1.0)
-	_player_visual.add_child(belt)
-
-	# Royal collar (usekh)
-	var collar := MeshInstance3D.new()
-	var clm := TorusMesh.new()
-	clm.inner_radius = 0.24
-	clm.outer_radius = 0.42
-	clm.material = royal_gold
-	collar.mesh = clm
-	collar.position.y = 1.32
-	collar.scale = Vector3(1.0, 0.35, 1.0)
-	_player_visual.add_child(collar)
-
-	# Articulated legs & arms
-	_player_legs.clear()
-	var leg_offsets: Array = [
-		Vector3(-0.18, 0.56, 0.0), # Left leg
-		Vector3(0.18, 0.56, 0.0),  # Right leg
-		Vector3(-0.42, 1.24, 0.0), # Left arm
-		Vector3(0.42, 1.24, 0.0),  # Right arm
-	]
-	for idx: int in range(leg_offsets.size()):
-		var pivot := Node3D.new()
-		pivot.position = leg_offsets[idx] as Vector3
-		var limb := MeshInstance3D.new()
-		var lm := CapsuleMesh.new()
-		lm.radius = 0.115 if idx < 2 else 0.095
-		lm.height = 0.52 if idx < 2 else 0.48
-		lm.material = fur_gold
-		limb.mesh = lm
-		limb.position.y = -0.22
-		pivot.add_child(limb)
-		_player_visual.add_child(pivot)
-		_player_legs.append(pivot)
-
-	# Mane ruff
+	holder.add_child(torso)
 	var mane := MeshInstance3D.new()
 	var mnm := SphereMesh.new()
-	mnm.radius = 0.48
-	mnm.height = 0.88
+	mnm.radius = 0.46
+	mnm.height = 0.86
 	mnm.material = mane_mat
 	mane.mesh = mnm
 	mane.position = Vector3(0.0, 1.66, -0.04)
-	_player_visual.add_child(mane)
-
-	# Head + snout + nose + eyes
-	var head := MeshInstance3D.new()
-	var hdm := SphereMesh.new()
-	hdm.radius = 0.36
-	hdm.height = 0.68
-	hdm.material = fur_gold
-	head.mesh = hdm
-	head.position = Vector3(0.0, 1.66, 0.10)
-	_player_visual.add_child(head)
-
-	var snout := MeshInstance3D.new()
-	var snm := SphereMesh.new()
-	snm.radius = 0.15
-	snm.height = 0.24
-	snm.material = _make_mat(Color(0.98, 0.86, 0.60), 0.6)
-	snout.mesh = snm
-	snout.position = Vector3(0.0, 1.56, 0.38)
-	_player_visual.add_child(snout)
-
-	var nose := MeshInstance3D.new()
-	var nsm := SphereMesh.new()
-	nsm.radius = 0.055
-	nsm.height = 0.08
-	nsm.material = dark_mat
-	nose.mesh = nsm
-	nose.position = Vector3(0.0, 1.62, 0.50)
-	_player_visual.add_child(nose)
-
-	for sx: float in [-0.14, 0.14]:
-		var eye := MeshInstance3D.new()
-		var eym := SphereMesh.new()
-		eym.radius = 0.052
-		eym.height = 0.095
-		eym.material = _make_mat(Color(0.12, 0.85, 0.72), 0.15, 0.0, Color(0.12, 0.85, 0.72), 0.35)
-		eye.mesh = eym
-		eye.position = Vector3(sx, 1.72, 0.39)
-		_player_visual.add_child(eye)
-
-	# Striped lapis & gold Nemes Pharaoh crown
-	var crown := Node3D.new()
-	crown.position = Vector3(0.0, 1.88, 0.02)
-	var cap_top := MeshInstance3D.new()
+	holder.add_child(mane)
+	var crown := MeshInstance3D.new()
 	var cpm := BoxMesh.new()
-	cpm.size = Vector3(0.76, 0.28, 0.68)
+	cpm.size = Vector3(0.74, 0.28, 0.66)
 	cpm.material = lapis_mat
-	cap_top.mesh = cpm
-	cap_top.position.y = 0.12
-	crown.add_child(cap_top)
+	crown.mesh = cpm
+	crown.position = Vector3(0.0, 1.98, 0.0)
+	holder.add_child(crown)
+	var band := MeshInstance3D.new()
+	var bndm := BoxMesh.new()
+	bndm.size = Vector3(0.78, 0.06, 0.68)
+	bndm.material = royal_gold
+	band.mesh = bndm
+	band.position = Vector3(0.0, 1.92, 0.0)
+	holder.add_child(band)
 
-	for stripe_i: int in range(3):
-		var band := MeshInstance3D.new()
-		var bndm := BoxMesh.new()
-		bndm.size = Vector3(0.80, 0.06, 0.70)
-		bndm.material = royal_gold
-		band.mesh = bndm
-		band.position.y = 0.03 + float(stripe_i) * 0.10
-		crown.add_child(band)
 
-	# Nemes side lappets
-	for sx: float in [-0.42, 0.42]:
-		var flap := MeshInstance3D.new()
-		var flm := BoxMesh.new()
-		flm.size = Vector3(0.16, 0.56, 0.40)
-		flm.material = lapis_mat
-		flap.mesh = flm
-		flap.position = Vector3(sx, -0.18, 0.05)
-		flap.rotation.z = -0.14 if sx < 0.0 else 0.14
-		crown.add_child(flap)
+func _tint_citizen_materials(root_node: Node, cloth_col: Color, accent_col: Color, skin_col: Color) -> void:
+	var stack: Array[Node] = [root_node]
+	while not stack.is_empty():
+		var cur: Node = stack.pop_back()
+		if cur is MeshInstance3D:
+			var mi: MeshInstance3D = cur as MeshInstance3D
+			if mi.mesh != null:
+				for si: int in range(mi.mesh.get_surface_count()):
+					var orig_m: Material = mi.mesh.surface_get_material(si)
+					if orig_m is StandardMaterial3D:
+						var sm: StandardMaterial3D = (orig_m as StandardMaterial3D).duplicate() as StandardMaterial3D
+						var mname: String = sm.resource_name
+						if mname.ends_with("_Cloth"):
+							sm.albedo_color = cloth_col
+							sm.roughness = 0.72
+						elif mname.ends_with("_Accent"):
+							sm.albedo_color = accent_col
+							sm.roughness = 0.42
+						elif mname.ends_with("_Skin"):
+							sm.albedo_color = skin_col
+							sm.roughness = 0.62
+						elif mname.ends_with("_Gold"):
+							sm.albedo_color = Color(0.98, 0.82, 0.26)
+							sm.metallic = 0.86
+							sm.roughness = 0.22
+						elif mname.ends_with("_Hair"):
+							sm.albedo_color = Color(0.14, 0.11, 0.09)
+							sm.roughness = 0.56
+						mi.set_surface_override_material(si, sm)
+		for child: Node in cur.get_children():
+			stack.append(child)
 
-		var f_trim := MeshInstance3D.new()
-		var ftm := BoxMesh.new()
-		ftm.size = Vector3(0.18, 0.08, 0.42)
-		ftm.material = royal_gold
-		f_trim.mesh = ftm
-		f_trim.position = Vector3(sx, -0.12, 0.05)
-		crown.add_child(f_trim)
 
-	# Golden uraeus cobra emblem
-	var cobra := MeshInstance3D.new()
-	var cbm := SphereMesh.new()
-	cbm.radius = 0.075
-	cbm.height = 0.20
-	cbm.material = royal_gold
-	cobra.mesh = cbm
-	cobra.position = Vector3(0.0, 0.18, 0.36)
-	crown.add_child(cobra)
-	_player_visual.add_child(crown)
-
-	# Flowing royal cape
-	_player_cape = Node3D.new()
-	_player_cape.position = Vector3(0.0, 1.32, -0.34)
-	var cape_mesh := MeshInstance3D.new()
-	var cbox := BoxMesh.new()
-	cbox.size = Vector3(0.76, 1.05, 0.05)
-	cbox.material = cape_mat
-	cape_mesh.mesh = cbox
-	cape_mesh.position = Vector3(0.0, -0.52, -0.08)
-	cape_mesh.rotation.x = 0.18
-	_player_cape.add_child(cape_mesh)
-	_player_visual.add_child(_player_cape)
-
-	# Tail with tuft
-	_player_tail = Node3D.new()
-	_player_tail.position = Vector3(0.0, 0.72, -0.35)
-	var tail_shaft := MeshInstance3D.new()
-	var ts := CylinderMesh.new()
-	ts.top_radius = 0.04
-	ts.bottom_radius = 0.045
-	ts.height = 0.56
-	ts.material = fur_gold
-	tail_shaft.mesh = ts
-	tail_shaft.rotation.x = 1.05
-	tail_shaft.position = Vector3(0.0, -0.08, -0.25)
-	_player_tail.add_child(tail_shaft)
-	var tuft := MeshInstance3D.new()
-	var tfm := SphereMesh.new()
-	tfm.radius = 0.09
-	tfm.height = 0.16
-	tfm.material = mane_mat
-	tuft.mesh = tfm
-	tuft.position = Vector3(0.0, -0.20, -0.52)
-	_player_tail.add_child(tuft)
-	_player_visual.add_child(_player_tail)
-
-	add_child(_player_body)
+func _find_first_matching_node(root_node: Node, suffix: String) -> Node3D:
+	var stack: Array[Node] = [root_node]
+	while not stack.is_empty():
+		var cur: Node = stack.pop_back()
+		if cur is Node3D and str(cur.name).ends_with(suffix):
+			return cur as Node3D
+		for child: Node in cur.get_children():
+			stack.append(child)
+	return null
 
 
 func _spawn_citizens() -> void:
-	var robe_palette: Array = [
-		Color(0.95, 0.91, 0.80), # ivory linen
-		Color(0.14, 0.62, 0.72), # Nile turquoise
-		Color(0.92, 0.62, 0.16), # saffron
-		Color(0.76, 0.30, 0.22), # terracotta
-		Color(0.16, 0.58, 0.36), # oasis emerald
-		Color(0.20, 0.32, 0.72), # royal lapis
-		Color(0.90, 0.42, 0.48), # coral rose
-		Color(0.62, 0.36, 0.72), # amethyst
+	for c: Node in _citizens_root.get_children():
+		c.queue_free()
+	_citizens.clear()
+
+	# Authentic sunlit Egyptian linen & jewel-accent dye combinations
+	var outfit_palette: Array = [
+		{"cloth": Color(0.12, 0.68, 0.72), "accent": Color(0.98, 0.80, 0.24)}, # Nile turquoise + gold (signature woman!)
+		{"cloth": Color(0.96, 0.94, 0.88), "accent": Color(0.46, 0.18, 0.58)}, # Crisp ivory linen + royal purple sash
+		{"cloth": Color(0.94, 0.72, 0.22), "accent": Color(0.88, 0.30, 0.44)}, # Saffron tunic + coral sash
+		{"cloth": Color(0.96, 0.95, 0.90), "accent": Color(0.14, 0.66, 0.42)}, # Ivory dress + emerald belt
+		{"cloth": Color(0.95, 0.92, 0.84), "accent": Color(0.82, 0.20, 0.30)}, # Ivory tunic + crimson sash
+		{"cloth": Color(0.16, 0.40, 0.78), "accent": Color(0.98, 0.82, 0.28)}, # Lapis blue + gold
+		{"cloth": Color(0.92, 0.52, 0.36), "accent": Color(0.16, 0.62, 0.72)}, # Terracotta + turquoise
+		{"cloth": Color(0.96, 0.94, 0.88), "accent": Color(0.12, 0.42, 0.82)}, # Ivory + royal blue
+		{"cloth": Color(0.18, 0.60, 0.38), "accent": Color(0.96, 0.78, 0.24)}, # Oasis emerald + gold
+		{"cloth": Color(0.90, 0.40, 0.48), "accent": Color(0.96, 0.86, 0.42)}, # Lotus rose + gold
+		{"cloth": Color(0.96, 0.93, 0.85), "accent": Color(0.86, 0.48, 0.16)}, # Ivory + amber
+		{"cloth": Color(0.24, 0.52, 0.82), "accent": Color(0.94, 0.52, 0.62)}, # Sky lapis + coral
 	]
 	var skin_palette: Array = [
-		Color(0.76, 0.54, 0.36),
-		Color(0.68, 0.46, 0.30),
-		Color(0.84, 0.64, 0.44),
+		Color(0.86, 0.68, 0.50),
+		Color(0.78, 0.58, 0.40),
+		Color(0.91, 0.75, 0.58),
 	]
+	# Scenic plaza patrol spots framing the fountain & royal avenue (all outside fountain radius 3.1m)
 	var waypoints: Array[Vector2] = [
+		Vector2(-3.8, 2.2),   # Left foreground near fountain (like approved shot!)
+		Vector2(3.6, -1.6),   # Right midground near fountain
+		Vector2(-3.6, 5.2),   # Left lower foreground
+		Vector2(4.4, 3.8),    # Right promenade
+		Vector2(-5.4, -4.6),  # Left palace approach
+		Vector2(5.2, -5.0),   # Right palace approach
 		Vector2(-6.5, 0.5),
 		Vector2(6.5, 0.5),
-		Vector2(-4.5, 11.5),
-		Vector2(4.5, 11.5),
-		Vector2(-8.0, -11.0),
-		Vector2(7.0, -11.5),
-		Vector2(0.0, -5.8),
-		Vector2(0.0, 9.2),
-		Vector2(-13.5, 0.5),
-		Vector2(11.0, 0.5),
-		Vector2(-7.0, 14.0),
-		Vector2(6.5, 14.0),
+		Vector2(-4.8, 10.2),
+		Vector2(4.8, 10.2),
+		Vector2(-10.5, 1.5),
+		Vector2(9.6, 1.0),
 	]
 
-	for i: int in range(CITIZEN_COUNT):
-		var role: int = i % 3 # 0 = man, 1 = woman, 2 = child
-		var scale_f: float = 0.70 if role == 2 else (0.95 if role == 1 else 1.0)
-		var robe_col: Color = robe_palette[i % robe_palette.size()] as Color
-		var skin_col: Color = skin_palette[i % skin_palette.size()] as Color
+	var npc_group_scene: Node3D = _instantiate_glb_path("egy_npc_group", NPC_GROUP_GLB)
+	var templates: Array[Node3D] = []
+	if npc_group_scene != null:
+		for child: Node in npc_group_scene.get_children():
+			if child is Node3D:
+				var tb: Dictionary = _compute_node_aabb(child)
+				if bool(tb["valid"]):
+					templates.append(child as Node3D)
 
+	# Order indices so foreground citizens match the iconic turquoise woman, ivory man, ivory-emerald woman
+	var role_order: Array[String] = ["NPC_Woman", "NPC_Man", "NPC_Child", "NPC_Woman", "NPC_Man", "NPC_Woman", "NPC_Man", "NPC_Child", "NPC_Man", "NPC_Woman", "NPC_Child", "NPC_Man"]
+
+	for i: int in range(CITIZEN_COUNT):
 		var cnode := Node3D.new()
 		cnode.name = "Citizen_%d" % i
 		var start_wp: Vector2 = waypoints[i % waypoints.size()]
 		cnode.position = Vector3(start_wp.x, 0.0, start_wp.y)
-		cnode.scale = Vector3.ONE * scale_f
+		# Face toward center fountain or plaza initially for appealing spawn pose
+		var init_dir: Vector2 = (Vector2.ZERO - start_wp).normalized()
+		cnode.rotation.y = atan2(init_dir.x, init_dir.y) + (0.6 if i % 2 == 0 else -0.5)
 
-		var robe := MeshInstance3D.new()
-		var rm := CylinderMesh.new()
-		rm.top_radius = 0.19 if role == 1 else 0.22
-		rm.bottom_radius = 0.32 if role == 1 else 0.27
-		rm.height = 1.08
-		rm.material = _make_mat(robe_col, 0.78)
-		robe.mesh = rm
-		robe.position.y = 0.62
-		cnode.add_child(robe)
+		cnode.add_child(_make_contact_shadow(0.42, 0.012))
 
-		var head := MeshInstance3D.new()
-		var hm := SphereMesh.new()
-		hm.radius = 0.19
-		hm.height = 0.36
-		hm.material = _make_mat(skin_col, 0.68)
-		head.mesh = hm
-		head.position.y = 1.32
-		cnode.add_child(head)
-
-		# Hair / headband distinction
-		var hair := MeshInstance3D.new()
-		var hrm := SphereMesh.new()
-		hrm.radius = 0.205
-		hrm.height = 0.24 if role == 0 else 0.38
-		hrm.material = _make_mat(Color(0.10, 0.08, 0.08), 0.75)
-		hair.mesh = hrm
-		hair.position = Vector3(0.0, 1.38 if role == 0 else 1.34, -0.02)
-		cnode.add_child(hair)
-
-		var band := MeshInstance3D.new()
-		var bdm := TorusMesh.new()
-		bdm.inner_radius = 0.16
-		bdm.outer_radius = 0.22
-		bdm.material = _make_mat(Color(0.98, 0.80, 0.22), 0.3, 0.7)
-		band.mesh = bdm
-		band.position.y = 1.38
-		band.scale = Vector3(1.0, 0.45, 1.0)
-		cnode.add_child(band)
+		var visual_holder := Node3D.new()
+		visual_holder.name = "Visual"
+		cnode.add_child(visual_holder)
 
 		var legs: Array[Node3D] = []
-		for sx: float in [-0.11, 0.11]:
-			var l_pivot := Node3D.new()
-			l_pivot.position = Vector3(sx, 0.28, 0.0)
-			var lm := MeshInstance3D.new()
-			var lc := CapsuleMesh.new()
-			lc.radius = 0.065
-			lc.height = 0.28
-			lc.material = _make_mat(skin_col, 0.7)
-			lm.mesh = lc
-			lm.position.y = -0.14
-			l_pivot.add_child(lm)
-			cnode.add_child(l_pivot)
-			legs.append(l_pivot)
+		var arms: Array[Node3D] = []
+		var torso: Node3D = null
+		var is_glb: bool = false
+
+		var chosen_tpl: Node3D = null
+		if not templates.is_empty():
+			var desired_name: String = role_order[i % role_order.size()]
+			for t: Node3D in templates:
+				if str(t.name) == desired_name:
+					chosen_tpl = t
+					break
+			if chosen_tpl == null:
+				chosen_tpl = templates[i % templates.size()]
+
+		if chosen_tpl != null:
+			is_glb = true
+			var char_inst: Node3D = chosen_tpl.duplicate() as Node3D
+			char_inst.position = Vector3.ZERO
+			char_inst.rotation = Vector3.ZERO
+			char_inst.scale = Vector3.ONE
+			var cb: Dictionary = _compute_node_aabb(char_inst)
+			var csz: Vector3 = cb["size"] as Vector3
+			var cmn: Vector3 = cb["min"] as Vector3
+			var cctr: Vector3 = cb["center"] as Vector3
+			var tname: String = str(chosen_tpl.name)
+			var target_h: float = 1.73
+			if tname == "NPC_Man":
+				target_h = 1.82
+			elif tname == "NPC_Child":
+				target_h = 1.42
+			var s: float = target_h / maxf(0.1, csz.y)
+			char_inst.scale = Vector3.ONE * s
+			# Center local XZ to (0, 0) and ground sandals cleanly at y = 0.0
+			char_inst.position = Vector3(-cctr.x * s, -cmn.y * s, -cctr.z * s)
+
+			var pal: Dictionary = outfit_palette[i % outfit_palette.size()] as Dictionary
+			var skin_col: Color = skin_palette[i % skin_palette.size()] as Color
+			_tint_citizen_materials(char_inst, pal["cloth"] as Color, pal["accent"] as Color, skin_col)
+			visual_holder.add_child(char_inst)
+
+			var leg_l: Node3D = _find_first_matching_node(char_inst, "_LegL")
+			var leg_r: Node3D = _find_first_matching_node(char_inst, "_LegR")
+			if leg_l != null and leg_r != null:
+				legs.append(leg_l)
+				legs.append(leg_r)
+			var arm_l: Node3D = _find_first_matching_node(char_inst, "_ArmL")
+			var arm_r: Node3D = _find_first_matching_node(char_inst, "_ArmR")
+			if arm_l != null and arm_r != null:
+				arms.append(arm_l)
+				arms.append(arm_r)
+			torso = _find_first_matching_node(char_inst, "_Torso")
+		else:
+			# Minimal emergency fallback only if egy_npc_group.glb is unavailable
+			var fb := MeshInstance3D.new()
+			var cap := CapsuleMesh.new()
+			cap.radius = 0.24
+			cap.height = 1.45
+			cap.material = _make_mat(Color(0.95, 0.91, 0.80), 0.78)
+			fb.mesh = cap
+			fb.position.y = 0.725
+			visual_holder.add_child(fb)
 
 		_citizens_root.add_child(cnode)
 		var next_wp: Vector2 = waypoints[(i + 3) % waypoints.size()]
 		_citizens.append({
 			"node": cnode,
+			"visual": visual_holder,
 			"legs": legs,
+			"arms": arms,
+			"torso": torso,
 			"target": next_wp,
 			"waypoints": waypoints,
-			"speed": 1.65 + float(i % 4) * 0.28,
-			"wait": 0.0,
+			"speed": 1.35 + float(i % 4) * 0.22,
+			"wait": 0.4 + float(i % 3) * 0.5,
 			"phase": float(i) * 0.9,
+			"is_glb": is_glb,
 		})
+
+	if npc_group_scene != null:
+		npc_group_scene.free()
 
 
 func _build_selection_ring() -> void:
@@ -1469,7 +1849,7 @@ func _refresh_ghost_validation() -> void:
 		_btn_build_confirm.disabled = not (build_preview_valid and can_afford_ok)
 
 
-func _style_panel(bg: Color, border: Color, radius: int = 16, border_w: int = 2) -> StyleBoxFlat:
+func _style_panel(bg: Color, border: Color, radius: int = 18, border_w: int = 3, shadow_alpha: float = 0.36) -> StyleBoxFlat:
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = bg
 	sb.border_color = border
@@ -1479,19 +1859,60 @@ func _style_panel(bg: Color, border: Color, radius: int = 16, border_w: int = 2)
 	sb.content_margin_right = 14
 	sb.content_margin_top = 8
 	sb.content_margin_bottom = 8
+	if shadow_alpha > 0.0:
+		sb.shadow_color = Color(0.02, 0.06, 0.22, shadow_alpha)
+		sb.shadow_size = 6
+		sb.shadow_offset = Vector2(0, 3)
 	return sb
 
 
-func _style_button(btn: Button, bg: Color, border: Color, text_col: Color = Color(1.0, 0.96, 0.85), font_size: int = 22) -> void:
-	btn.add_theme_stylebox_override("normal", _style_panel(bg, border, 16, 2))
-	btn.add_theme_stylebox_override("hover", _style_panel(bg.lightened(0.12), border.lightened(0.1), 16, 2))
-	btn.add_theme_stylebox_override("pressed", _style_panel(bg.darkened(0.14), border, 16, 2))
-	btn.add_theme_stylebox_override("disabled", _style_panel(Color(0.22, 0.24, 0.28, 0.65), Color(0.45, 0.45, 0.48, 0.6), 16, 1))
+func _style_button(btn: Button, bg: Color, border: Color, text_col: Color = Color(1.0, 0.98, 0.92), font_size: int = 22, radius: int = 20, border_w: int = 3) -> void:
+	btn.add_theme_stylebox_override("normal", _style_panel(bg, border, radius, border_w, 0.34))
+	btn.add_theme_stylebox_override("hover", _style_panel(bg.lightened(0.12), border.lightened(0.1), radius, border_w, 0.38))
+	btn.add_theme_stylebox_override("pressed", _style_panel(bg.darkened(0.14), border, radius, border_w, 0.22))
+	btn.add_theme_stylebox_override("disabled", _style_panel(Color(0.24, 0.28, 0.36, 0.65), Color(0.55, 0.58, 0.66, 0.6), radius, 2, 0.0))
 	btn.add_theme_color_override("font_color", text_col)
-	btn.add_theme_color_override("font_disabled_color", Color(0.70, 0.70, 0.74, 0.8))
+	btn.add_theme_color_override("font_hover_color", text_col)
+	btn.add_theme_color_override("font_pressed_color", text_col)
+	btn.add_theme_color_override("font_outline_color", Color(0.03, 0.10, 0.28, 0.85))
+	btn.add_theme_constant_override("outline_size", 4)
+	btn.add_theme_color_override("font_disabled_color", Color(0.75, 0.78, 0.82, 0.85))
 	btn.add_theme_font_size_override("font_size", font_size)
 	if _cairo_font != null:
 		btn.add_theme_font_override("font", _cairo_font)
+
+
+func _fmt_int(val: int) -> String:
+	var s: String = str(absi(val))
+	var out: String = ""
+	var n: int = s.length()
+	for i: int in range(n):
+		if i > 0 and (n - i) % 3 == 0:
+			out += ","
+		out += s[i]
+	return ("-" + out) if val < 0 else out
+
+
+func _make_hud_icon(res_path: String, px: float) -> TextureRect:
+	var tr := TextureRect.new()
+	tr.texture = _resolve_icon_tex(res_path)
+	tr.custom_minimum_size = Vector2(px, px)
+	tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return tr
+
+
+func _make_hud_label(font_size: int, color: Color) -> Label:
+	var lbl := Label.new()
+	lbl.add_theme_font_size_override("font_size", font_size)
+	lbl.add_theme_color_override("font_color", color)
+	lbl.add_theme_color_override("font_outline_color", Color(0.03, 0.10, 0.28, 0.85))
+	lbl.add_theme_constant_override("outline_size", 4)
+	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	if _cairo_font != null:
+		lbl.add_theme_font_override("font", _cairo_font)
+	return lbl
 
 
 func _resolve_icon_tex(rel_path: String) -> Texture2D:
@@ -1518,160 +1939,220 @@ func _build_hud() -> void:
 
 	_root_ctl = Control.new()
 	_root_ctl.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_root_ctl.layout_direction = Control.LAYOUT_DIRECTION_LTR
 	_root_ctl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hud_layer.add_child(_root_ctl)
 
-	# --- TOP BAR ---
+	const GOLD_RIM := Color(1.0, 0.82, 0.24)
+	const ROYAL_BLUE := Color(0.08, 0.28, 0.74, 0.94)
+	const ROYAL_NAVY := Color(0.06, 0.19, 0.52, 0.94)
+
+	# --- FLOATING GOLDEN-RIMMED TOP PILL BAR ---
 	var top_bar := HBoxContainer.new()
 	top_bar.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	top_bar.layout_direction = Control.LAYOUT_DIRECTION_LTR
 	top_bar.offset_left = 20
 	top_bar.offset_right = -20
 	top_bar.offset_top = 24
-	top_bar.offset_bottom = 96
+	top_bar.offset_bottom = 102
+	top_bar.alignment = BoxContainer.ALIGNMENT_CENTER
 	top_bar.add_theme_constant_override("separation", 10)
 	top_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root_ctl.add_child(top_bar)
 
-	_btn_home = Button.new()
-	_btn_home.custom_minimum_size = Vector2(128, 62)
-	_style_button(_btn_home, Color(0.06, 0.16, 0.36, 0.88), Color(0.96, 0.78, 0.24))
-	_btn_home.pressed.connect(func() -> void: request_navigate.emit("home"))
-	top_bar.add_child(_btn_home)
-
-	var title_pill := PanelContainer.new()
-	title_pill.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title_pill.add_theme_stylebox_override("panel", _style_panel(Color(0.06, 0.16, 0.36, 0.84), Color(0.96, 0.78, 0.24), 18, 2))
-	var title_hb := HBoxContainer.new()
-	title_hb.alignment = BoxContainer.ALIGNMENT_CENTER
-	title_hb.add_theme_constant_override("separation", 16)
-	_lbl_title = Label.new()
-	_lbl_title.add_theme_font_size_override("font_size", 24)
-	_lbl_title.add_theme_color_override("font_color", Color(1.0, 0.90, 0.44))
-	if _cairo_font != null:
-		_lbl_title.add_theme_font_override("font", _cairo_font)
-	title_hb.add_child(_lbl_title)
-	title_pill.add_child(title_hb)
-	top_bar.add_child(title_pill)
-
+	# Time-of-day / Settings glossy pill button
 	_btn_time = Button.new()
-	_btn_time.custom_minimum_size = Vector2(118, 62)
-	_style_button(_btn_time, Color(0.10, 0.24, 0.48, 0.88), Color(0.96, 0.78, 0.24), Color(1.0, 0.94, 0.70), 20)
+	_btn_time.custom_minimum_size = Vector2(168, 66)
+	_btn_time.icon = _resolve_icon_tex("res://assets/icons/ico_gear.png")
+	_btn_time.expand_icon = true
+	_btn_time.add_theme_constant_override("icon_max_width", 38)
+	_btn_time.add_theme_constant_override("h_separation", 8)
+	_style_button(_btn_time, ROYAL_BLUE, GOLD_RIM, Color(1.0, 0.95, 0.76), 22, 33, 3)
 	_btn_time.pressed.connect(_cycle_time_of_day)
 	top_bar.add_child(_btn_time)
 
-	# Currency pills row right below top bar
-	var cur_row := HBoxContainer.new()
-	cur_row.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	cur_row.offset_left = 24
-	cur_row.offset_right = -24
-	cur_row.offset_top = 104
-	cur_row.offset_bottom = 152
-	cur_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	cur_row.add_theme_constant_override("separation", 14)
-	cur_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_root_ctl.add_child(cur_row)
+	# Hearts pill
+	var hearts_pill := PanelContainer.new()
+	hearts_pill.custom_minimum_size = Vector2(138, 66)
+	hearts_pill.add_theme_stylebox_override("panel", _style_panel(ROYAL_NAVY, GOLD_RIM, 33, 3, 0.36))
+	var hearts_hb := HBoxContainer.new()
+	hearts_hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	hearts_hb.add_theme_constant_override("separation", 8)
+	hearts_hb.add_child(_make_hud_icon("res://assets/icons/ico_heart.png", 38))
+	_lbl_hearts = _make_hud_label(24, Color(1.0, 0.96, 0.98))
+	hearts_hb.add_child(_lbl_hearts)
+	hearts_pill.add_child(hearts_hb)
+	top_bar.add_child(hearts_pill)
 
-	var gold_pill := PanelContainer.new()
-	gold_pill.add_theme_stylebox_override("panel", _style_panel(Color(0.08, 0.16, 0.34, 0.86), Color(0.98, 0.78, 0.20), 16, 2))
-	_lbl_gold = Label.new()
-	_lbl_gold.add_theme_font_size_override("font_size", 22)
-	_lbl_gold.add_theme_color_override("font_color", Color(1.0, 0.88, 0.30))
-	if _cairo_font != null:
-		_lbl_gold.add_theme_font_override("font", _cairo_font)
-	gold_pill.add_child(_lbl_gold)
-	cur_row.add_child(gold_pill)
-
+	# Gems pill
 	var gems_pill := PanelContainer.new()
-	gems_pill.add_theme_stylebox_override("panel", _style_panel(Color(0.12, 0.10, 0.34, 0.86), Color(0.76, 0.44, 0.98), 16, 2))
-	_lbl_gems = Label.new()
-	_lbl_gems.add_theme_font_size_override("font_size", 22)
-	_lbl_gems.add_theme_color_override("font_color", Color(0.84, 0.62, 1.0))
-	if _cairo_font != null:
-		_lbl_gems.add_theme_font_override("font", _cairo_font)
-	gems_pill.add_child(_lbl_gems)
-	cur_row.add_child(gems_pill)
+	gems_pill.custom_minimum_size = Vector2(142, 66)
+	gems_pill.add_theme_stylebox_override("panel", _style_panel(Color(0.08, 0.24, 0.66, 0.94), GOLD_RIM, 33, 3, 0.36))
+	var gems_hb := HBoxContainer.new()
+	gems_hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	gems_hb.add_theme_constant_override("separation", 8)
+	gems_hb.add_child(_make_hud_icon("res://assets/icons/icon_diamond.png", 40))
+	_lbl_gems = _make_hud_label(25, Color(0.76, 0.96, 1.0))
+	gems_hb.add_child(_lbl_gems)
+	gems_pill.add_child(gems_hb)
+	top_bar.add_child(gems_pill)
 
-	# --- VIRTUAL JOYSTICK (Explore Mode only) ---
+	# Gold pill
+	var gold_pill := PanelContainer.new()
+	gold_pill.custom_minimum_size = Vector2(190, 66)
+	gold_pill.add_theme_stylebox_override("panel", _style_panel(ROYAL_BLUE, GOLD_RIM, 33, 3, 0.36))
+	var gold_hb := HBoxContainer.new()
+	gold_hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	gold_hb.add_theme_constant_override("separation", 8)
+	gold_hb.add_child(_make_hud_icon("res://assets/icons/ico_coin.png", 40))
+	_lbl_gold = _make_hud_label(25, Color(1.0, 0.91, 0.42))
+	gold_hb.add_child(_lbl_gold)
+	gold_pill.add_child(gold_hb)
+	top_bar.add_child(gold_pill)
+
+	var top_spacer := Control.new()
+	top_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top_bar.add_child(top_spacer)
+
+	# Circular glossy Home button with real icon
+	_btn_home = Button.new()
+	_btn_home.custom_minimum_size = Vector2(76, 68)
+	_btn_home.icon = _resolve_icon_tex("res://assets/icons/nav_home.png")
+	_btn_home.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_btn_home.expand_icon = true
+	_btn_home.add_theme_constant_override("icon_max_width", 42)
+	_style_button(_btn_home, ROYAL_BLUE, GOLD_RIM, Color.WHITE, 18, 34, 3)
+	_btn_home.pressed.connect(func() -> void: request_navigate.emit("home"))
+	top_bar.add_child(_btn_home)
+
+	# Compact floating royal title plaque right beneath top pills
+	var title_center := CenterContainer.new()
+	title_center.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	title_center.offset_top = 104
+	title_center.offset_bottom = 154
+	title_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root_ctl.add_child(title_center)
+
+	var title_pill := PanelContainer.new()
+	title_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	title_pill.add_theme_stylebox_override("panel", _style_panel(Color(0.08, 0.28, 0.74, 0.90), GOLD_RIM, 25, 3, 0.30))
+	var title_hb := HBoxContainer.new()
+	title_hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	title_hb.add_theme_constant_override("separation", 10)
+	title_hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	title_hb.add_child(_make_hud_icon("res://assets/icons/hero_young_pharaoh.png", 32))
+	_lbl_title = _make_hud_label(22, Color(1.0, 0.92, 0.50))
+	title_hb.add_child(_lbl_title)
+	title_pill.add_child(title_hb)
+	title_center.add_child(title_pill)
+
+	# --- FROSTED-GLASS GOLDEN-KNOB VIRTUAL JOYSTICK (Explore Mode only, always LTR) ---
 	_joystick_root = Control.new()
 	_joystick_root.name = "VirtualJoystick"
+	_joystick_root.layout_direction = Control.LAYOUT_DIRECTION_LTR
 	_joystick_root.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	_joystick_root.offset_left = 44
-	_joystick_root.offset_top = -280
-	_joystick_root.offset_right = 204
-	_joystick_root.offset_bottom = -120
+	_joystick_root.offset_top = -364
+	_joystick_root.offset_right = 228
+	_joystick_root.offset_bottom = -180
+	_joystick_root.size = Vector2(184, 184)
 	_joystick_root.mouse_filter = Control.MOUSE_FILTER_STOP
-	var pad := Panel.new()
-	pad.set_anchors_preset(Control.PRESET_FULL_RECT)
-	pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	pad.add_theme_stylebox_override("panel", _style_panel(Color(0.06, 0.16, 0.34, 0.56), Color(0.96, 0.78, 0.24, 0.72), 80, 3))
-	_joystick_root.add_child(pad)
+
+	var pad_rect := TextureRect.new()
+	pad_rect.texture = _make_joy_pad_texture()
+	pad_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	pad_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	pad_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	pad_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_joystick_root.add_child(pad_rect)
 
 	_joy_knob = Panel.new()
-	_joy_knob.size = Vector2(64, 64)
-	_joy_knob.position = Vector2(48, 48)
+	_joy_knob.size = Vector2(78, 78)
+	_joy_knob.position = Vector2(53, 53)
 	_joy_knob.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_joy_knob.add_theme_stylebox_override("panel", _style_panel(Color(0.98, 0.80, 0.22, 0.90), Color(1.0, 0.96, 0.76), 32, 2))
+	var empty_sb := StyleBoxEmpty.new()
+	_joy_knob.add_theme_stylebox_override("panel", empty_sb)
+	var knob_rect := TextureRect.new()
+	knob_rect.texture = _make_joy_knob_texture()
+	knob_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	knob_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	knob_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	knob_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_joy_knob.add_child(knob_rect)
 	_joystick_root.add_child(_joy_knob)
 	_joystick_root.gui_input.connect(_on_joystick_gui_input)
 	_root_ctl.add_child(_joystick_root)
+	_reset_joystick()
 
-	# --- EXPLORE ACTION BAR ---
+	# --- GLOSSY ROYAL-BLUE & GOLD BOTTOM ACTION DOCK (Explore Mode only) ---
+	_explore_dock = PanelContainer.new()
+	_explore_dock.name = "ExploreDock"
+	_explore_dock.layout_direction = Control.LAYOUT_DIRECTION_LTR
+	_explore_dock.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	_explore_dock.offset_left = 0
+	_explore_dock.offset_right = 0
+	_explore_dock.offset_top = -148
+	_explore_dock.offset_bottom = 0
+	var dock_sb := StyleBoxFlat.new()
+	dock_sb.bg_color = Color(0.08, 0.30, 0.78, 0.96)
+	dock_sb.border_color = GOLD_RIM
+	dock_sb.border_width_top = 5
+	dock_sb.corner_radius_top_left = 26
+	dock_sb.corner_radius_top_right = 26
+	dock_sb.content_margin_left = 20
+	dock_sb.content_margin_right = 20
+	dock_sb.content_margin_top = 12
+	dock_sb.content_margin_bottom = 14
+	dock_sb.shadow_color = Color(0.02, 0.06, 0.22, 0.45)
+	dock_sb.shadow_size = 10
+	dock_sb.shadow_offset = Vector2(0, -3)
+	_explore_dock.add_theme_stylebox_override("panel", dock_sb)
+	_root_ctl.add_child(_explore_dock)
+
 	_explore_bar = HBoxContainer.new()
-	_explore_bar.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	_explore_bar.offset_left = -480
-	_explore_bar.offset_right = -24
-	_explore_bar.offset_top = -210
-	_explore_bar.offset_bottom = -132
-	_explore_bar.alignment = BoxContainer.ALIGNMENT_END
-	_explore_bar.add_theme_constant_override("separation", 12)
-	_root_ctl.add_child(_explore_bar)
+	_explore_bar.alignment = BoxContainer.ALIGNMENT_CENTER
+	_explore_bar.add_theme_constant_override("separation", 16)
+	_explore_dock.add_child(_explore_bar)
 
-	_btn_build = Button.new()
-	_btn_build.custom_minimum_size = Vector2(146, 68)
-	_style_button(_btn_build, Color(0.94, 0.68, 0.10, 0.96), Color(1.0, 0.92, 0.56), Color(0.10, 0.10, 0.14), 24)
-	_btn_build.pressed.connect(func() -> void: enter_build_mode(build_type_id))
-	_explore_bar.add_child(_btn_build)
+	_btn_dock_home = _make_dock_action_button("res://assets/icons/nav_home.png", Color(0.10, 0.34, 0.82, 0.92), Color(0.45, 0.72, 1.0, 0.75))
+	_btn_dock_home.pressed.connect(func() -> void: request_navigate.emit("home"))
+	_explore_bar.add_child(_btn_dock_home)
 
-	_btn_arena = Button.new()
-	_btn_arena.custom_minimum_size = Vector2(142, 68)
-	_style_button(_btn_arena, Color(0.08, 0.44, 0.92, 0.94), Color(0.54, 0.82, 1.0), Color.WHITE, 21)
+	_btn_collection = _make_dock_action_button("res://assets/icons/nav_collection.png", Color(0.12, 0.38, 0.86, 0.92), Color(0.54, 0.80, 1.0, 0.78))
+	_btn_collection.pressed.connect(func() -> void: request_navigate.emit("collection"))
+	_explore_bar.add_child(_btn_collection)
+
+	_btn_arena = _make_dock_action_button("res://assets/icons/cannon_royal_gold.png", Color(0.14, 0.44, 0.92, 0.98), GOLD_RIM)
 	_btn_arena.pressed.connect(func() -> void: request_navigate.emit("arena"))
 	_explore_bar.add_child(_btn_arena)
 
-	_btn_collection = Button.new()
-	_btn_collection.custom_minimum_size = Vector2(142, 68)
-	_style_button(_btn_collection, Color(0.32, 0.16, 0.56, 0.94), Color(0.82, 0.56, 1.0), Color.WHITE, 20)
-	_btn_collection.pressed.connect(func() -> void: request_navigate.emit("collection"))
-	_explore_bar.add_child(_btn_collection)
+	_btn_build = _make_dock_action_button("res://assets/icons/ico_hammer.png", Color(0.92, 0.56, 0.06, 0.98), Color(1.0, 0.92, 0.56))
+	_btn_build.add_theme_color_override("font_outline_color", Color(0.24, 0.10, 0.02, 0.95))
+	_btn_build.add_theme_constant_override("outline_size", 6)
+	_btn_build.pressed.connect(func() -> void: enter_build_mode(build_type_id))
+	_explore_bar.add_child(_btn_build)
 
 	# --- INSPECT CARD (Inspect Mode only) ---
 	_inspect_card = PanelContainer.new()
 	_inspect_card.name = "InspectCard"
 	_inspect_card.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	_inspect_card.offset_left = 40
-	_inspect_card.offset_right = -40
-	_inspect_card.offset_top = -310
-	_inspect_card.offset_bottom = -90
+	_inspect_card.offset_left = 36
+	_inspect_card.offset_right = -36
+	_inspect_card.offset_top = -316
+	_inspect_card.offset_bottom = -64
 	_inspect_card.visible = false
-	_inspect_card.add_theme_stylebox_override("panel", _style_panel(Color(0.05, 0.14, 0.30, 0.94), Color(0.98, 0.78, 0.22), 24, 3))
+	_inspect_card.add_theme_stylebox_override("panel", _style_panel(Color(0.07, 0.24, 0.64, 0.96), GOLD_RIM, 28, 4, 0.45))
 	var ic_vb := VBoxContainer.new()
 	ic_vb.add_theme_constant_override("separation", 14)
 	ic_vb.alignment = BoxContainer.ALIGNMENT_CENTER
 
-	_lbl_inspect_name = Label.new()
+	_lbl_inspect_name = _make_hud_label(34, Color(1.0, 0.92, 0.48))
 	_lbl_inspect_name.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_lbl_inspect_name.add_theme_font_size_override("font_size", 32)
-	_lbl_inspect_name.add_theme_color_override("font_color", Color(1.0, 0.90, 0.42))
-	if _cairo_font != null:
-		_lbl_inspect_name.add_theme_font_override("font", _cairo_font)
 	ic_vb.add_child(_lbl_inspect_name)
 
-	_lbl_inspect_level = Label.new()
+	_lbl_inspect_level = _make_hud_label(25, Color(0.86, 0.95, 1.0))
 	_lbl_inspect_level.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_lbl_inspect_level.add_theme_font_size_override("font_size", 24)
-	_lbl_inspect_level.add_theme_color_override("font_color", Color(0.84, 0.92, 1.0))
-	if _cairo_font != null:
-		_lbl_inspect_level.add_theme_font_override("font", _cairo_font)
 	ic_vb.add_child(_lbl_inspect_level)
 
 	var ic_btns := HBoxContainer.new()
@@ -1679,20 +2160,24 @@ func _build_hud() -> void:
 	ic_btns.add_theme_constant_override("separation", 14)
 
 	_btn_inspect_upgrade = Button.new()
-	_btn_inspect_upgrade.custom_minimum_size = Vector2(210, 68)
-	_style_button(_btn_inspect_upgrade, Color(0.10, 0.64, 0.36), Color(0.54, 0.98, 0.70), Color.WHITE, 22)
+	_btn_inspect_upgrade.custom_minimum_size = Vector2(228, 72)
+	_style_button(_btn_inspect_upgrade, Color(0.08, 0.56, 0.28), Color(0.58, 0.98, 0.72), Color.WHITE, 23, 22, 3)
+	_btn_inspect_upgrade.add_theme_constant_override("outline_size", 5)
 	_btn_inspect_upgrade.pressed.connect(func() -> void: upgrade_inspected_building())
 	ic_btns.add_child(_btn_inspect_upgrade)
 
 	_btn_inspect_move = Button.new()
-	_btn_inspect_move.custom_minimum_size = Vector2(160, 68)
-	_style_button(_btn_inspect_move, Color(0.12, 0.40, 0.84), Color(0.58, 0.84, 1.0), Color.WHITE, 22)
+	_btn_inspect_move.custom_minimum_size = Vector2(168, 72)
+	_style_button(_btn_inspect_move, Color(0.10, 0.38, 0.84), Color(0.62, 0.88, 1.0), Color.WHITE, 23, 22, 3)
+	_btn_inspect_move.add_theme_constant_override("outline_size", 5)
 	_btn_inspect_move.pressed.connect(_start_moving_inspected)
 	ic_btns.add_child(_btn_inspect_move)
 
 	_btn_inspect_back = Button.new()
-	_btn_inspect_back.custom_minimum_size = Vector2(180, 68)
-	_style_button(_btn_inspect_back, Color(0.32, 0.20, 0.16), Color(0.96, 0.72, 0.34), Color(1.0, 0.94, 0.84), 22)
+	_btn_inspect_back.custom_minimum_size = Vector2(198, 72)
+	_style_button(_btn_inspect_back, Color(0.84, 0.48, 0.06), Color(1.0, 0.88, 0.48), Color.WHITE, 23, 22, 3)
+	_btn_inspect_back.add_theme_color_override("font_outline_color", Color(0.24, 0.10, 0.02, 0.95))
+	_btn_inspect_back.add_theme_constant_override("outline_size", 5)
 	_btn_inspect_back.pressed.connect(exit_inspect)
 	ic_btns.add_child(_btn_inspect_back)
 
@@ -1706,23 +2191,20 @@ func _build_hud() -> void:
 	_build_bar.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
 	_build_bar.offset_left = 18
 	_build_bar.offset_right = -18
-	_build_bar.offset_top = -350
-	_build_bar.offset_bottom = -36
+	_build_bar.offset_top = -356
+	_build_bar.offset_bottom = -28
 	_build_bar.visible = false
-	_build_bar.add_theme_stylebox_override("panel", _style_panel(Color(0.05, 0.13, 0.28, 0.94), Color(0.98, 0.78, 0.22), 24, 3))
+	_build_bar.add_theme_stylebox_override("panel", _style_panel(Color(0.07, 0.24, 0.64, 0.96), GOLD_RIM, 28, 4, 0.45))
 
 	var bb_vb := VBoxContainer.new()
 	bb_vb.add_theme_constant_override("separation", 12)
 
-	_lbl_build_status = Label.new()
+	_lbl_build_status = _make_hud_label(25, Color(0.54, 1.0, 0.68))
 	_lbl_build_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_lbl_build_status.add_theme_font_size_override("font_size", 24)
-	if _cairo_font != null:
-		_lbl_build_status.add_theme_font_override("font", _cairo_font)
 	bb_vb.add_child(_lbl_build_status)
 
 	var scroll := ScrollContainer.new()
-	scroll.custom_minimum_size = Vector2(0, 140)
+	scroll.custom_minimum_size = Vector2(0, 146)
 	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_build_cards_box = HBoxContainer.new()
 	_build_cards_box.add_theme_constant_override("separation", 12)
@@ -1736,26 +2218,40 @@ func _build_hud() -> void:
 	bb_btns.add_theme_constant_override("separation", 14)
 
 	_btn_build_rotate = Button.new()
-	_btn_build_rotate.custom_minimum_size = Vector2(180, 68)
-	_style_button(_btn_build_rotate, Color(0.12, 0.36, 0.78), Color(0.56, 0.82, 1.0), Color.WHITE, 22)
+	_btn_build_rotate.custom_minimum_size = Vector2(188, 70)
+	_style_button(_btn_build_rotate, Color(0.12, 0.44, 0.90), Color(0.62, 0.88, 1.0), Color.WHITE, 22, 22, 3)
 	_btn_build_rotate.pressed.connect(func() -> void: rotate_build_preview(PI / 4.0))
 	bb_btns.add_child(_btn_build_rotate)
 
 	_btn_build_confirm = Button.new()
-	_btn_build_confirm.custom_minimum_size = Vector2(190, 68)
-	_style_button(_btn_build_confirm, Color(0.10, 0.68, 0.34), Color(0.58, 1.0, 0.72), Color.WHITE, 24)
+	_btn_build_confirm.custom_minimum_size = Vector2(198, 70)
+	_style_button(_btn_build_confirm, Color(0.10, 0.70, 0.36), Color(0.62, 1.0, 0.76), Color.WHITE, 24, 22, 3)
 	_btn_build_confirm.pressed.connect(func() -> void: confirm_build_preview())
 	bb_btns.add_child(_btn_build_confirm)
 
 	_btn_build_cancel = Button.new()
-	_btn_build_cancel.custom_minimum_size = Vector2(160, 68)
-	_style_button(_btn_build_cancel, Color(0.68, 0.16, 0.22), Color(1.0, 0.56, 0.60), Color.WHITE, 22)
+	_btn_build_cancel.custom_minimum_size = Vector2(168, 70)
+	_style_button(_btn_build_cancel, Color(0.76, 0.18, 0.24), Color(1.0, 0.62, 0.66), Color.WHITE, 22, 22, 3)
 	_btn_build_cancel.pressed.connect(cancel_build_mode)
 	bb_btns.add_child(_btn_build_cancel)
 
 	bb_vb.add_child(bb_btns)
 	_build_bar.add_child(bb_vb)
 	_root_ctl.add_child(_build_bar)
+
+
+func _make_dock_action_button(icon_path: String, bg: Color, border: Color) -> Button:
+	var btn := Button.new()
+	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn.custom_minimum_size = Vector2(150, 114)
+	btn.icon = _resolve_icon_tex(icon_path)
+	btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	btn.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
+	btn.expand_icon = true
+	btn.add_theme_constant_override("icon_max_width", 56)
+	btn.add_theme_constant_override("h_separation", 4)
+	_style_button(btn, bg, border, Color.WHITE, 23, 24, 3)
+	return btn
 
 
 func _populate_build_cards() -> void:
@@ -1767,24 +2263,26 @@ func _populate_build_cards() -> void:
 	for tid: String in buildable:
 		var spec: Dictionary = schema.get_spec(tid)
 		var btn := Button.new()
-		btn.custom_minimum_size = Vector2(180, 124)
+		btn.custom_minimum_size = Vector2(188, 130)
 		var cost_info: Dictionary = schema.get_build_cost(tid)
 		var is_ar_c: bool = (_loc() != null and bool(_loc().call("is_rtl")))
 		var c_sym: String = ("جوهرة" if is_ar_c else "Gems") if str(cost_info["currency"]) in ["gems", "diamonds"] else ("ذهب" if is_ar_c else "Gold")
 		var b_name: String = _tr_text(str(spec.get("nameKey", tid)))
-		btn.text = "%s\n%d %s" % [b_name, int(cost_info["cost"]), c_sym]
+		btn.text = "%s\n%s %s" % [b_name, _fmt_int(int(cost_info["cost"])), c_sym]
 		var tex: Texture2D = _resolve_icon_tex(str(spec.get("icon", "")))
 		if tex != null:
 			btn.icon = tex
 			btn.expand_icon = true
-			btn.add_theme_constant_override("icon_max_width", 42)
+			btn.add_theme_constant_override("icon_max_width", 44)
 		var is_sel: bool = (tid == build_type_id)
 		_style_button(
 			btn,
-			Color(0.18, 0.38, 0.72, 0.96) if is_sel else Color(0.08, 0.20, 0.42, 0.90),
-			Color(1.0, 0.84, 0.22) if is_sel else Color(0.45, 0.62, 0.88, 0.65),
-			Color(1.0, 0.95, 0.80),
-			18
+			Color(0.16, 0.44, 0.88, 0.98) if is_sel else Color(0.08, 0.24, 0.56, 0.92),
+			Color(1.0, 0.84, 0.24) if is_sel else Color(0.48, 0.72, 0.98, 0.70),
+			Color(1.0, 0.96, 0.84),
+			18,
+			18,
+			3
 		)
 		var cap_tid: String = tid
 		btn.pressed.connect(func() -> void:
@@ -1804,10 +2302,12 @@ func _update_build_card_highlights() -> void:
 		var is_sel: bool = (tid == build_type_id)
 		_style_button(
 			btn,
-			Color(0.18, 0.38, 0.72, 0.96) if is_sel else Color(0.08, 0.20, 0.42, 0.90),
-			Color(1.0, 0.84, 0.22) if is_sel else Color(0.45, 0.62, 0.88, 0.65),
-			Color(1.0, 0.95, 0.80),
-			18
+			Color(0.16, 0.44, 0.88, 0.98) if is_sel else Color(0.08, 0.24, 0.56, 0.92),
+			Color(1.0, 0.84, 0.24) if is_sel else Color(0.48, 0.72, 0.98, 0.70),
+			Color(1.0, 0.96, 0.84),
+			18,
+			18,
+			3
 		)
 
 
@@ -1815,15 +2315,18 @@ func _refresh_hud() -> void:
 	if _lbl_title == null:
 		return
 	var loc: Node = _loc()
-	if loc != null and bool(loc.call("is_rtl")):
-		_root_ctl.layout_direction = Control.LAYOUT_DIRECTION_RTL
-	else:
-		_root_ctl.layout_direction = Control.LAYOUT_DIRECTION_LTR
+	var is_ar: bool = (loc != null and bool(loc.call("is_rtl")))
+	# Keep HUD anchors predictable in LTR while Arabic Cairo labels shape natively in RTL
+	_root_ctl.layout_direction = Control.LAYOUT_DIRECTION_LTR
+	if _inspect_card != null:
+		_inspect_card.layout_direction = Control.LAYOUT_DIRECTION_RTL if is_ar else Control.LAYOUT_DIRECTION_LTR
+	if _build_bar != null:
+		_build_bar.layout_direction = Control.LAYOUT_DIRECTION_RTL if is_ar else Control.LAYOUT_DIRECTION_LTR
 
 	_lbl_title.text = _tr_text("kingdom_title")
-	_btn_home.text = _tr_text("back_home")
+	_btn_home.text = ""
+	_btn_dock_home.text = _tr_text("back_home")
 	_btn_build.text = _tr_text("city_build")
-	var is_ar: bool = (loc != null and bool(loc.call("is_rtl")))
 	_btn_arena.text = ("الساحة" if is_ar else "Arena") if _tr_text("nav_arena") == "nav_arena" else _tr_text("nav_arena")
 	_btn_collection.text = _tr_text("nav_collection")
 	_btn_inspect_move.text = _tr_text("city_move")
@@ -1842,11 +2345,15 @@ func _refresh_hud() -> void:
 	var gs: Node = _gs()
 	var g_val: int = int(gs.get("gold")) if gs != null else 0
 	var d_val: int = int(gs.get("gems")) if gs != null else 0
-	_lbl_gold.text = "%d" % g_val
-	_lbl_gems.text = "%d" % d_val
+	var h_val: int = int(gs.get("hearts")) if gs != null else 5
+	_lbl_gold.text = _fmt_int(g_val)
+	_lbl_gems.text = _fmt_int(d_val)
+	if _lbl_hearts != null:
+		_lbl_hearts.text = "%d/5" % h_val
 
 	# Mode visibility invariants (joystick MUST hide during inspect & build!)
 	_joystick_root.visible = (active_mode == "explore")
+	_explore_dock.visible = (active_mode == "explore")
 	_explore_bar.visible = (active_mode == "explore")
 	_inspect_card.visible = (active_mode == "inspect")
 	_build_bar.visible = (active_mode == "build")
@@ -1881,11 +2388,21 @@ func _refresh_inspect_card() -> void:
 	_btn_inspect_move.disabled = not bool(spec.get("movable", true))
 
 
+func _enter_tree() -> void:
+	if _lbl_title != null:
+		call_deferred("_populate_build_cards")
+		call_deferred("_refresh_hud")
+
+
 func _on_gamestate_changed() -> void:
+	if not is_inside_tree():
+		return
 	_refresh_hud()
 
 
 func _on_language_changed(_lang: String) -> void:
+	if not is_inside_tree():
+		return
 	_populate_build_cards()
 	_refresh_hud()
 
@@ -1922,17 +2439,18 @@ func _apply_time_of_day_visuals(mode: String) -> void:
 		_sky_mat.ground_horizon_color = Color(0.82, 0.46, 0.24)
 		_sky_mat.ground_bottom_color = Color(0.38, 0.24, 0.16)
 		_sun.light_color = Color(1.0, 0.66, 0.36)
-		_sun.light_energy = 0.78
+		_sun.light_energy = 0.72
 		_sun.rotation_degrees = Vector3(-16.0, 62.0, 0.0)
 		_fill_light.light_color = Color(0.68, 0.52, 0.86)
-		_fill_light.light_energy = 0.20
+		_fill_light.light_energy = 0.18
 		_fill_light.rotation_degrees = Vector3(-28.0, -120.0, 0.0)
 		env.ambient_light_color = Color(0.82, 0.58, 0.44)
-		env.ambient_light_energy = 0.24
+		env.ambient_light_energy = 0.22
+		env.tonemap_exposure = 0.70
 		env.fog_light_color = Color(0.88, 0.56, 0.34)
 		lantern_emit = 2.4
 		lantern_energy = 1.4
-		_water_mat_fountain.emission_energy_multiplier = 0.35
+		_water_mat_fountain.emission_energy_multiplier = 0.36
 		_water_mat_nile.emission_energy_multiplier = 0.20
 	elif mode == "night":
 		_sky_mat.sky_top_color = Color(0.03, 0.06, 0.18)
@@ -1940,37 +2458,39 @@ func _apply_time_of_day_visuals(mode: String) -> void:
 		_sky_mat.ground_horizon_color = Color(0.08, 0.12, 0.24)
 		_sky_mat.ground_bottom_color = Color(0.04, 0.06, 0.12)
 		_sun.light_color = Color(0.62, 0.78, 1.0)
-		_sun.light_energy = 0.42
+		_sun.light_energy = 0.40
 		_sun.rotation_degrees = Vector3(-52.0, -35.0, 0.0)
 		_fill_light.light_color = Color(0.32, 0.42, 0.78)
 		_fill_light.light_energy = 0.16
 		_fill_light.rotation_degrees = Vector3(-20.0, 145.0, 0.0)
 		env.ambient_light_color = Color(0.28, 0.38, 0.62)
 		env.ambient_light_energy = 0.18
+		env.tonemap_exposure = 0.74
 		env.fog_light_color = Color(0.10, 0.16, 0.32)
 		lantern_emit = 3.8
 		lantern_energy = 2.6
-		_water_mat_fountain.emission_energy_multiplier = 0.55
+		_water_mat_fountain.emission_energy_multiplier = 0.58
 		_water_mat_nile.emission_energy_multiplier = 0.28
 	else:
-		# Rich sunlit Egyptian day with crisp shadow contrast
-		_sky_mat.sky_top_color = Color(0.14, 0.50, 0.96)
-		_sky_mat.sky_horizon_color = Color(0.56, 0.82, 1.0)
-		_sky_mat.ground_horizon_color = Color(0.86, 0.76, 0.56)
-		_sky_mat.ground_bottom_color = Color(0.74, 0.60, 0.38)
-		_sun.light_color = Color(1.0, 0.95, 0.84)
-		_sun.light_energy = 0.84
-		_sun.rotation_degrees = Vector3(-44.0, 28.0, 0.0)
-		_fill_light.light_color = Color(0.62, 0.84, 1.0)
-		_fill_light.light_energy = 0.18
+		# Rich sunlit Egyptian day with crisp shadow contrast & zero white blowout
+		_sky_mat.sky_top_color = Color(0.12, 0.48, 0.94)
+		_sky_mat.sky_horizon_color = Color(0.54, 0.80, 0.98)
+		_sky_mat.ground_horizon_color = Color(0.84, 0.73, 0.52)
+		_sky_mat.ground_bottom_color = Color(0.72, 0.58, 0.36)
+		_sun.light_color = Color(1.0, 0.94, 0.82)
+		_sun.light_energy = 0.68
+		_sun.rotation_degrees = Vector3(-42.0, 28.0, 0.0)
+		_fill_light.light_color = Color(0.58, 0.80, 1.0)
+		_fill_light.light_energy = 0.14
 		_fill_light.rotation_degrees = Vector3(-22.0, -142.0, 0.0)
-		env.ambient_light_color = Color(0.74, 0.80, 0.88)
-		env.ambient_light_energy = 0.24
-		env.fog_light_color = Color(0.68, 0.84, 0.98)
+		env.ambient_light_color = Color(0.74, 0.79, 0.86)
+		env.ambient_light_energy = 0.22
+		env.tonemap_exposure = 0.68
+		env.fog_light_color = Color(0.66, 0.82, 0.96)
 		lantern_emit = 0.20
 		lantern_energy = 0.0
-		_water_mat_fountain.emission_energy_multiplier = 0.18
-		_water_mat_nile.emission_energy_multiplier = 0.12
+		_water_mat_fountain.emission_energy_multiplier = 0.22
+		_water_mat_nile.emission_energy_multiplier = 0.14
 
 	for bulb_mat: StandardMaterial3D in _lantern_bulbs:
 		bulb_mat.emission_energy_multiplier = lantern_emit
@@ -2480,18 +3000,60 @@ func _handle_tap(screen_pos: Vector2) -> void:
 func _process(delta: float) -> void:
 	_elapsed += delta
 	_update_environment_animations(delta)
+	_update_camera_smooth(delta)
+
+
+func _physics_process(delta: float) -> void:
 	_update_player(delta)
 	_update_citizens(delta)
-	_update_camera_smooth(delta)
 
 
 func _update_environment_animations(delta: float) -> void:
 	# Animate shimmering water UVs
 	if _water_mat_nile != null:
 		_water_mat_nile.uv1_offset.y += delta * 0.08
+	if _water_mat_fountain != null:
+		_water_mat_fountain.uv1_offset.x += delta * 0.05
 	if _fountain_jet != null:
-		var jet_s: float = 0.92 + sin(_elapsed * 5.2) * 0.12
+		var jet_s: float = 0.90 + sin(_elapsed * 4.8) * 0.14
 		_fountain_jet.scale = Vector3(1.0, jet_s, 1.0)
+		_fountain_jet.rotation.y += delta * 0.65
+
+	# Subtle bob/spin & radiant shimmer pulse on crystal fountain spires
+	for c_entry: Dictionary in _fountain_crystals:
+		var cnode: MeshInstance3D = c_entry["node"] as MeshInstance3D
+		var base_y: float = float(c_entry["base_y"])
+		var ph: float = float(c_entry["phase"])
+		var is_ctr: bool = bool(c_entry["is_center"])
+		cnode.position.y = base_y + sin(_elapsed * (2.2 if is_ctr else 1.7) + ph) * (0.045 if is_ctr else 0.018)
+		if is_ctr:
+			cnode.rotation.y += delta * 0.45
+		var cmat: StandardMaterial3D = c_entry["mat"] as StandardMaterial3D
+		if cmat != null:
+			var base_e: float = float(c_entry["base_emit"])
+			cmat.emission_energy_multiplier = base_e + sin(_elapsed * 2.8 + ph) * 0.25
+
+	# Expanding translucent water ripple rings across the turquoise basin
+	for r_entry: Dictionary in _fountain_ripples:
+		var rnode: MeshInstance3D = r_entry["node"] as MeshInstance3D
+		var rmat: StandardMaterial3D = r_entry["mat"] as StandardMaterial3D
+		var rph: float = fmod(_elapsed * 0.36 + float(r_entry["phase"]), 1.0)
+		var rad_s: float = lerpf(0.75, 2.15, rph)
+		rnode.scale = Vector3(rad_s, 0.12, rad_s)
+		rmat.albedo_color.a = (1.0 - rph) * 0.56
+
+	# Orbiting cyan & gold water-ring sparkle motes
+	for s_entry: Dictionary in _fountain_sparkles:
+		var sp: MeshInstance3D = s_entry["node"] as MeshInstance3D
+		var rad: float = float(s_entry["radius"])
+		var spd: float = float(s_entry["speed"])
+		var h: float = float(s_entry["height"])
+		var ph: float = float(s_entry["phase"])
+		var ang: float = _elapsed * spd + ph
+		sp.position = Vector3(cos(ang) * rad, h + sin(_elapsed * 2.6 + ph) * 0.16, sin(ang) * rad)
+		var sc: float = 0.72 + sin(_elapsed * 4.5 + ph * 1.7) * 0.32
+		sp.scale = Vector3.ONE * sc
+
 	for entry: Dictionary in _lotus_blooms:
 		var lnode: Node3D = entry["node"] as Node3D
 		var base_y: float = float(entry["base_y"])
@@ -2598,29 +3160,51 @@ func _update_player(delta: float) -> void:
 		_player_yaw = lerp_angle(_player_yaw, desired_yaw, clampf(delta * 10.0, 0.0, 1.0))
 		_player_visual.rotation.y = _player_yaw
 
-		# Cheerful bobbing walk cycle
-		_player_walk_phase += delta * 11.5 * maxf(0.5, inp.length())
-		_player_visual.position.y = absf(sin(_player_walk_phase)) * 0.10
-		if _player_legs.size() == 4:
-			var swing: float = sin(_player_walk_phase) * 0.52
-			_player_legs[0].rotation.x = swing
-			_player_legs[1].rotation.x = -swing
-			_player_legs[2].rotation.x = -swing * 0.65
-			_player_legs[3].rotation.x = swing * 0.65
+		# Lively heroic walking bob + stride sway on real Blender 3D Pharaoh Lion
+		_player_walk_phase += delta * 11.2 * maxf(0.55, inp.length())
+		var bob: float = absf(sin(_player_walk_phase)) * 0.095
+		var sway: float = sin(_player_walk_phase)
+		_player_visual.position.y = bob
+		if _player_model_root != null:
+			_player_model_root.rotation.z = sway * 0.055
+			_player_model_root.rotation.x = 0.045 + absf(sway) * 0.02
+		if _player_torso != null:
+			_player_torso.rotation.x = _player_torso_rest_rot.x + 0.03
+			_player_torso.rotation.y = _player_torso_rest_rot.y + sway * 0.06
+		if _player_head != null:
+			_player_head.rotation.y = _player_head_rest_rot.y - sway * 0.04
+			_player_head.rotation.x = _player_head_rest_rot.x + absf(sway) * 0.03
+		if _player_arm_l != null:
+			_player_arm_l.rotation.x = _player_arm_l_rest_rot.x + sway * 0.36
+		if _player_arm_r != null:
+			_player_arm_r.rotation.x = _player_arm_r_rest_rot.x - sway * 0.36
 		if _player_cape != null:
-			_player_cape.rotation.x = 0.24 + absf(sin(_player_walk_phase)) * 0.16
+			_player_cape.rotation.x = _player_cape_rest_rot.x + 0.14 + absf(sway) * 0.10
 		if _player_tail != null:
-			_player_tail.rotation.y = sin(_player_walk_phase * 0.8) * 0.35
+			_player_tail.rotation.y = _player_tail_rest_rot.y + sin(_player_walk_phase * 0.85) * 0.24
 		_player_moved_dirty = true
 		_player_save_timer = 1.2
 	else:
-		_player_visual.position.y = lerpf(_player_visual.position.y, 0.0, clampf(delta * 10.0, 0.0, 1.0))
-		for leg: Node3D in _player_legs:
-			leg.rotation.x = lerpf(leg.rotation.x, 0.0, clampf(delta * 10.0, 0.0, 1.0))
+		var t_idle: float = clampf(delta * 8.5, 0.0, 1.0)
+		var breath: float = sin(_elapsed * 2.1)
+		_player_visual.position.y = lerpf(_player_visual.position.y, 0.0, t_idle)
+		if _player_model_root != null:
+			_player_model_root.rotation.z = lerpf(_player_model_root.rotation.z, 0.0, t_idle)
+			_player_model_root.rotation.x = lerpf(_player_model_root.rotation.x, 0.0, t_idle)
+		if _player_torso != null:
+			_player_torso.rotation.x = lerpf(_player_torso.rotation.x, _player_torso_rest_rot.x + breath * 0.015, t_idle)
+			_player_torso.rotation.y = lerpf(_player_torso.rotation.y, _player_torso_rest_rot.y, t_idle)
+		if _player_head != null:
+			_player_head.rotation.x = lerpf(_player_head.rotation.x, _player_head_rest_rot.x - breath * 0.018, t_idle)
+			_player_head.rotation.y = lerpf(_player_head.rotation.y, _player_head_rest_rot.y + sin(_elapsed * 0.9) * 0.04, t_idle)
+		if _player_arm_l != null:
+			_player_arm_l.rotation.x = lerpf(_player_arm_l.rotation.x, _player_arm_l_rest_rot.x + breath * 0.03, t_idle)
+		if _player_arm_r != null:
+			_player_arm_r.rotation.x = lerpf(_player_arm_r.rotation.x, _player_arm_r_rest_rot.x - breath * 0.03, t_idle)
 		if _player_cape != null:
-			_player_cape.rotation.x = lerpf(_player_cape.rotation.x, 0.08 + sin(_elapsed * 1.8) * 0.04, clampf(delta * 6.0, 0.0, 1.0))
+			_player_cape.rotation.x = lerpf(_player_cape.rotation.x, _player_cape_rest_rot.x + 0.03 + sin(_elapsed * 1.8) * 0.03, t_idle)
 		if _player_tail != null:
-			_player_tail.rotation.y = sin(_elapsed * 2.2) * 0.16
+			_player_tail.rotation.y = _player_tail_rest_rot.y + sin(_elapsed * 2.2) * 0.12
 		if _player_moved_dirty:
 			_player_save_timer -= delta
 			if _player_save_timer <= 0.0:
@@ -2631,11 +3215,25 @@ func _update_player(delta: float) -> void:
 func _update_citizens(delta: float) -> void:
 	for entry: Dictionary in _citizens:
 		var node: Node3D = entry["node"] as Node3D
+		var visual: Node3D = entry.get("visual", node) as Node3D
 		var legs: Array = entry["legs"] as Array
+		var arms: Array = entry.get("arms", []) as Array
+		var torso: Node3D = entry.get("torso", null) as Node3D
 		var wait_t: float = float(entry["wait"])
 		if wait_t > 0.0:
 			entry["wait"] = wait_t - delta
-			node.position.y = lerpf(node.position.y, 0.0, clampf(delta * 8.0, 0.0, 1.0))
+			var ph_idle: float = float(entry["phase"])
+			var ti: float = clampf(delta * 7.0, 0.0, 1.0)
+			visual.position.y = lerpf(visual.position.y, 0.0, ti)
+			visual.rotation.z = lerpf(visual.rotation.z, 0.0, ti)
+			if legs.size() == 2:
+				(legs[0] as Node3D).rotation.x = lerpf((legs[0] as Node3D).rotation.x, 0.0, ti)
+				(legs[1] as Node3D).rotation.x = lerpf((legs[1] as Node3D).rotation.x, 0.0, ti)
+			if arms.size() == 2:
+				(arms[0] as Node3D).rotation.x = lerpf((arms[0] as Node3D).rotation.x, 0.0, ti)
+				(arms[1] as Node3D).rotation.x = lerpf((arms[1] as Node3D).rotation.x, 0.0, ti)
+			if torso != null:
+				torso.rotation.z = lerpf(torso.rotation.z, sin(_elapsed * 1.4 + ph_idle) * 0.025, ti)
 			continue
 		var tgt: Vector2 = entry["target"] as Vector2
 		var cur := Vector2(node.position.x, node.position.z)
@@ -2645,7 +3243,7 @@ func _update_citizens(delta: float) -> void:
 			var wps: Array = entry["waypoints"] as Array
 			var next_idx: int = (int(floor(_elapsed * 3.0 + float(entry["phase"]) * 7.0)) + randi()) % wps.size()
 			entry["target"] = wps[next_idx]
-			entry["wait"] = 0.6 + float(next_idx % 3) * 0.55
+			entry["wait"] = 0.8 + float(next_idx % 3) * 0.65
 			continue
 
 		var spd: float = float(entry["speed"])
@@ -2661,13 +3259,19 @@ func _update_citizens(delta: float) -> void:
 		node.position.z = next_xz.y
 		var desired_yaw: float = atan2(moved.x, moved.y)
 		node.rotation.y = lerp_angle(node.rotation.y, desired_yaw, clampf(delta * 6.5, 0.0, 1.0))
-		var ph: float = float(entry["phase"]) + delta * 8.0
+		var ph: float = float(entry["phase"]) + delta * 7.2
 		entry["phase"] = ph
-		node.position.y = absf(sin(ph)) * 0.055
+		var sw: float = sin(ph)
+		visual.position.y = absf(sw) * 0.055
+		visual.rotation.z = sw * 0.04
 		if legs.size() == 2:
-			var sw: float = sin(ph) * 0.45
-			(legs[0] as Node3D).rotation.x = sw
-			(legs[1] as Node3D).rotation.x = -sw
+			(legs[0] as Node3D).rotation.x = sw * 0.42
+			(legs[1] as Node3D).rotation.x = -sw * 0.42
+		if arms.size() == 2:
+			(arms[0] as Node3D).rotation.x = -sw * 0.34
+			(arms[1] as Node3D).rotation.x = sw * 0.34
+		if torso != null:
+			torso.rotation.z = -sw * 0.03
 
 
 func _update_camera_smooth(delta: float) -> void:
