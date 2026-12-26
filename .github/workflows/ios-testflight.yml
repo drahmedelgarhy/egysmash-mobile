@@ -163,7 +163,12 @@ jobs:
           TEMPLATES_CACHED: ${{ steps.tpl-cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
-          curl -fsSL -o godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_macos.universal.zip"
+          arch="$(uname -m)"
+          case "${arch}" in
+            arm64|aarch64) godot_mac_arch="arm64" ;;
+            *)             godot_mac_arch="x86_64" ;;
+          esac
+          curl -fsSL -o godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_macos.${godot_mac_arch}.zip"
           unzip -q godot.zip
           rm -rf /Applications/Godot.app
           mv Godot.app /Applications/Godot.app
