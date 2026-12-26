@@ -70,6 +70,9 @@ var _reticle_ring: MeshInstance3D
 var _level_root: Node3D
 var _projectiles_root: Node3D
 var _vfx_root: Node3D
+const VfxSpawnerScript := preload("res://scripts/arcade/vfx_spawner.gd")
+
+var _vfx_spawner: Node3D = null
 var _moving_bodies: Array[Dictionary] = [] # { body, base_pos, axis, amp, speed, phase }
 var _active_pieces: Array[DestructiblePiece] = []
 var _glb_cache: Dictionary = {}
@@ -95,6 +98,16 @@ func _gs() -> Node:
 
 func _loc() -> Node:
 	return get_node_or_null("/root/Localization")
+
+
+func _sfx() -> Node:
+	return get_node_or_null("/root/AudioSfx")
+
+
+func _play_sfx(sfx_name: String) -> void:
+	var sfx := _sfx()
+	if sfx != null and sfx.has_method("play"):
+		sfx.call("play", sfx_name)
 
 
 func _tr_text(key: String) -> String:
@@ -126,6 +139,7 @@ func _setup_scene_nodes() -> void:
 	add_child(_camera)
 	_camera.global_position = CAM_POS
 	_camera.look_at(CAM_LOOK, Vector3.UP)
+	_camera.make_current()
 
 	# 2. Bright stylized Egyptian Environment + Soft Sun Shadows
 	_world_env = WorldEnvironment.new()
@@ -179,6 +193,8 @@ func _setup_scene_nodes() -> void:
 	_vfx_root = Node3D.new()
 	_vfx_root.name = "VfxRoot"
 	add_child(_vfx_root)
+	_vfx_spawner = VfxSpawnerScript.new() as Node3D
+	_vfx_root.add_child(_vfx_spawner)
 
 	# 5. Royal Cannon (Blender GLB + smooth aim pivot + recoil child)
 	_cannon_pivot = Node3D.new()
@@ -429,8 +445,8 @@ func _clear_level() -> void:
 		child.queue_free()
 	for child in _projectiles_root.get_children():
 		child.queue_free()
-	for child in _vfx_root.get_children():
-		child.queue_free()
+	if _vfx_spawner != null and _vfx_spawner.has_method("clear_all"):
+		_vfx_spawner.call("clear_all")
 
 
 func _apply_environment(env_name: String) -> void:
@@ -851,20 +867,28 @@ func fire_at(target_world: Vector3, override_speed: float = -1.0) -> ProjectileB
 	if balls_left <= 0 or fire_timer > 0.0:
 		return null
 
+	var gs := _gs()
 	balls_left -= 1
 	shots_fired += 1
-	fire_timer = FIRE_COOLDOWN
+	fire_timer = float(gs.call("get_fire_cooldown")) if gs != null and gs.has_method("get_fire_cooldown") else FIRE_COOLDOWN
 	active_projectiles += 1
 	_recoil_offset = 0.42
+	_play_sfx("cannon_fire")
 
-	var default_spd := float(_gs().call("get_launch_speed")) if _gs() != null else 28.5
+	var default_spd := float(gs.call("get_launch_speed")) if gs != null else 28.5
 	var speed := override_speed if override_speed > 0.0 else default_spd
 	var vel := solve_ballistic_velocity(CANNON_POS, target_world, speed)
 	if vel.length_squared() > 0.01:
 		_cannon_pivot.look_at(CANNON_POS + vel.normalized() * 6.0, Vector3.UP)
 
+	var ball_prof: Dictionary = gs.call("get_ball_physics_profile") as Dictionary if gs != null and gs.has_method("get_ball_physics_profile") else {}
+	var b_rad: float = float(ball_prof.get("radius", BASE_BALL_RADIUS))
+	var b_mass: float = float(ball_prof.get("mass", 2.2))
+	var b_dmg: int = int(ball_prof.get("damage", 1))
+	var b_col: Color = ball_prof.get("color", Color(0.14, 0.54, 0.98)) as Color
+
 	var ball := ProjectileBall.new()
-	ball.setup(BASE_BALL_RADIUS, 2.2, 1, Color(0.14, 0.54, 0.98))
+	ball.setup(b_rad, b_mass, b_dmg, b_col)
 	ball.position = CANNON_POS + vel.normalized() * 0.72
 	ball.linear_velocity = vel
 	ball.projectile_expired.connect(_on_projectile_expired)
@@ -879,14 +903,25 @@ func _on_projectile_expired(_ball: ProjectileBall) -> void:
 
 func _on_piece_destroyed(piece: DestructiblePiece, _reason: String) -> void:
 	_active_pieces.erase(piece)
+	var tint: Color = COLOR_MAP.get(piece.color_name, COLOR_MAP["blue"])
+	if _vfx_spawner != null and _vfx_spawner.has_method("spawn_shatter"):
+		_vfx_spawner.call("spawn_shatter", piece.global_position, tint, piece.is_glass_kind())
+	if piece.kind != "tntBarrel":
+		_play_sfx("glass_shatter" if piece.is_glass_kind() else "wood_hit")
 	if piece.is_target:
-		registry.mark_destroyed(piece.piece_id)
+		if registry.mark_destroyed(piece.piece_id):
+			var gs := _gs()
+			if gs != null and gs.has_method("add_smashed_targets"):
+				gs.call("add_smashed_targets", 1)
 		_refresh_hud()
 
 
 func _on_tnt_detonated(_source: DestructiblePiece, origin: Vector3, radius: float) -> void:
 	registry.begin_pending_event()
 	_shake_amp = maxf(_shake_amp, 0.22)
+	_play_sfx("tnt_blast")
+	if _vfx_spawner != null and _vfx_spawner.has_method("spawn_tnt_explosion"):
+		_vfx_spawner.call("spawn_tnt_explosion", origin, radius)
 	var space := get_world_3d().direct_space_state
 	var snapshot := _active_pieces.duplicate()
 
@@ -916,6 +951,9 @@ func _on_tnt_detonated(_source: DestructiblePiece, origin: Vector3, radius: floa
 func _trigger_victory() -> void:
 	if not registry.claim_victory():
 		return
+	_play_sfx("victory_fanfare")
+	if _vfx_spawner != null and _vfx_spawner.has_method("spawn_victory_confetti"):
+		_vfx_spawner.call("spawn_victory_confetti", Vector3(0.0, 2.2, 0.0))
 	var total_balls := int(current_level_data.get("balls", 20))
 	var ratio := float(balls_left) / maxf(1.0, float(total_balls))
 	var stars := 3 if ratio >= 0.45 else (2 if ratio >= 0.20 else 1)
@@ -934,6 +972,10 @@ func _trigger_victory() -> void:
 
 
 func _trigger_defeat() -> void:
+	_play_sfx("defeat_tone")
+	var gs := _gs()
+	if gs != null and gs.has_method("consume_heart"):
+		gs.call("consume_heart")
 	_lbl_overlay_title.text = _tr_text("out_of_balls")
 	_lbl_overlay_sub.text = _tr_text("targets") % registry.get_remaining_count()
 	_btn_overlay_action.text = _tr_text("retry")

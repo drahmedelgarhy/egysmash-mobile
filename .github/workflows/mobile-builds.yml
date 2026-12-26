@@ -1,0 +1,148 @@
+name: Mobile Store Builds (Android / HMS / iOS)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      export_ios_xcode:
+        description: "Export iOS Xcode project on macos-latest (for App Store / TestFlight)"
+        required: false
+        type: boolean
+        default: true
+      export_huawei_apk:
+        description: "Also export Huawei AppGallery (HMS) debug APK"
+        required: false
+        type: boolean
+        default: true
+
+env:
+  GODOT_VERSION: "4.8-stable"
+  GODOT_TEMPLATE_DIR_NAME: "4.8.stable"
+
+jobs:
+  android-debug-apk:
+    name: Build Android Debug APKs (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK Platform 35/36 & Build-Tools 36.1.0
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-35" "platforms;android-36" "build-tools;36.1.0" "platform-tools"
+
+      - name: Install Godot 4.8-stable & Export Templates
+        run: |
+          curl -fsSL -o godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          unzip -q godot.zip
+          chmod +x "Godot_v${GODOT_VERSION}_linux.x86_64"
+          sudo mv "Godot_v${GODOT_VERSION}_linux.x86_64" /usr/local/bin/godot
+          rm -f godot.zip
+
+          mkdir -p "$HOME/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR_NAME}" /tmp/tpl
+          curl -fsSL -o /tmp/tpl/templates.tpz "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+          unzip -q /tmp/tpl/templates.tpz -d /tmp/tpl/out
+          if [ -d /tmp/tpl/out/templates ]; then
+            mv /tmp/tpl/out/templates/* "$HOME/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR_NAME}/"
+          else
+            mv /tmp/tpl/out/* "$HOME/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR_NAME}/"
+          fi
+          rm -rf /tmp/tpl
+
+      - name: Generate Android Debug Keystore & Configure Godot Editor Settings
+        run: |
+          mkdir -p "$HOME/.android" "$HOME/.config/godot"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore "$HOME/.android/debug.keystore" \
+              -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass android -keypass android \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          cat > "$HOME/.config/godot/editor_settings-4.8.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "${ANDROID_SDK_ROOT}"
+          export/android/java_sdk_path = "${JAVA_HOME}"
+          export/android/debug_keystore = "${HOME}/.android/debug.keystore"
+          export/android/debug_keystore_pass = "android"
+          export/android/debug_keystore_user = "androiddebugkey"
+          EOF
+
+      - name: Import Godot project resources (headless)
+        run: godot --headless --path . --import
+
+      - name: Export Android (Google Play) Debug APK
+        run: |
+          mkdir -p builds/android
+          godot --headless --path . --export-debug "Android (Google Play)" builds/android/egysmash-googleplay-debug.apk
+
+      - name: Export Huawei AppGallery (HMS) Debug APK
+        if: github.event_name != 'workflow_dispatch' || inputs.export_huawei_apk == true
+        run: |
+          mkdir -p builds/huawei
+          godot --headless --path . --export-debug "Huawei AppGallery (HMS)" builds/huawei/egysmash-huawei-debug.apk
+
+      - name: Upload Android Debug APK Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: egysmash-android-debug-apks
+          path: |
+            builds/android/*.apk
+            builds/huawei/*.apk
+          if-no-files-found: error
+
+  ios-xcode-export:
+    name: Export iOS Xcode Project (macos-latest, workflow_dispatch)
+    if: github.event_name == 'workflow_dispatch' && inputs.export_ios_xcode == true
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Godot 4.8-stable (macOS) & Export Templates
+        run: |
+          curl -fsSL -o godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_macos.universal.zip"
+          unzip -q godot.zip
+          mv Godot.app /Applications/Godot.app
+          rm -f godot.zip
+
+          mkdir -p "$HOME/Library/Application Support/Godot/export_templates/${GODOT_TEMPLATE_DIR_NAME}" /tmp/tpl
+          curl -fsSL -o /tmp/tpl/templates.tpz "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+          unzip -q /tmp/tpl/templates.tpz -d /tmp/tpl/out
+          if [ -d /tmp/tpl/out/templates ]; then
+            mv /tmp/tpl/out/templates/* "$HOME/Library/Application Support/Godot/export_templates/${GODOT_TEMPLATE_DIR_NAME}/"
+          else
+            mv /tmp/tpl/out/* "$HOME/Library/Application Support/Godot/export_templates/${GODOT_TEMPLATE_DIR_NAME}/"
+          fi
+          rm -rf /tmp/tpl
+
+      - name: Import Godot project resources (headless)
+        run: /Applications/Godot.app/Contents/MacOS/Godot --headless --path . --import
+
+      - name: Export iOS Xcode Project (unsigned for CI)
+        run: |
+          mkdir -p builds/ios
+          /Applications/Godot.app/Contents/MacOS/Godot --headless --path . --export-release "iOS (App Store)" builds/ios/egysmash.xcodeproj
+
+      - name: Package & Upload iOS Xcode Project Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: egysmash-ios-xcode-project
+          path: builds/ios/
+          if-no-files-found: error

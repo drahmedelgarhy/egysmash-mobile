@@ -18,6 +18,8 @@ config/icon="res://assets/branding/egy_logo.png"
 
 GameState="*res://scripts/autoload/game_state.gd"
 Localization="*res://scripts/autoload/localization.gd"
+AudioSfx="*res://scripts/autoload/audio_sfx.gd"
+StoreBridge="*res://scripts/services/store_bridge.gd"
 
 [display]
 

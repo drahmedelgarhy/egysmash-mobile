@@ -1,0 +1,356 @@
+{
+	"balls": [
+		{
+			"id": "royal_blue",
+			"name_ar": "الكرة الملكية الزرقاء",
+			"name_en": "Royal Blue Orb",
+			"summary_ar": "توازن مثالي • ضرر 1 • وزن 2.20",
+			"summary_en": "Balanced • Dmg 1 • Mass 2.20",
+			"cost": 0,
+			"currency": "gold",
+			"color_hex": "#248afa",
+			"icon": "res://assets/icons/ico_star.png",
+			"radius": 0.215,
+			"mass": 2.20,
+			"damage": 1
+		},
+		{
+			"id": "solar_gold",
+			"name_ar": "كرة الشمس الذهبية",
+			"name_en": "Solar Gold Sphere",
+			"summary_ar": "قوة اختراق مضاعفة • ضرر 2 • وزن 2.75",
+			"summary_en": "Double Impact • Dmg 2 • Mass 2.75",
+			"cost": 650,
+			"currency": "gold",
+			"color_hex": "#ffc724",
+			"icon": "res://assets/icons/ico_coin.png",
+			"radius": 0.228,
+			"mass": 2.75,
+			"damage": 2
+		},
+		{
+			"id": "horus_amethyst",
+			"name_ar": "جمشت عين حورس",
+			"name_en": "Horus Amethyst",
+			"summary_ar": "طاقة سحرية مركزة • ضرر 2 • وزن 2.45",
+			"summary_en": "Arcane Punch • Dmg 2 • Mass 2.45",
+			"cost": 1200,
+			"currency": "gold",
+			"color_hex": "#ad3df5",
+			"icon": "res://assets/icons/ico_eye_horus.png",
+			"radius": 0.220,
+			"mass": 2.45,
+			"damage": 2
+		},
+		{
+			"id": "emerald_scarab",
+			"name_ar": "جعران الزمرد",
+			"name_en": "Emerald Scarab",
+			"summary_ar": "اندفاع سريع ورشيق • ضرر 1 • وزن 2.35",
+			"summary_en": "Swift Deflection • Dmg 1 • Mass 2.35",
+			"cost": 900,
+			"currency": "gold",
+			"color_hex": "#14cc70",
+			"icon": "res://assets/icons/ico_royal_seal.png",
+			"radius": 0.215,
+			"mass": 2.35,
+			"damage": 1
+		},
+		{
+			"id": "ruby_meteor",
+			"name_ar": "نيزك الياقوت",
+			"name_en": "Ruby Meteor",
+			"summary_ar": "كتلة ثقيلة ساحقة • ضرر 2 • وزن 3.10",
+			"summary_en": "Heavy Crusher • Dmg 2 • Mass 3.10",
+			"cost": 28,
+			"currency": "gems",
+			"color_hex": "#f22947",
+			"icon": "res://assets/icons/ico_flame.png",
+			"radius": 0.240,
+			"mass": 3.10,
+			"damage": 2
+		},
+		{
+			"id": "star_prism",
+			"name_ar": "منشور النجوم",
+			"name_en": "Star Prism",
+			"summary_ar": "انفجار بلوري متوازن • ضرر 2 • وزن 2.60",
+			"summary_en": "Crystal Burst • Dmg 2 • Mass 2.60",
+			"cost": 40,
+			"currency": "gems",
+			"color_hex": "#33dbff",
+			"icon": "res://assets/icons/ico_mega.png",
+			"radius": 0.225,
+			"mass": 2.60,
+			"damage": 2
+		}
+	],
+	"skins": [
+		{
+			"id": "pharaoh_default",
+			"name_ar": "الأسد الفرعوني الشاب",
+			"name_en": "Young Pharaoh Lion",
+			"desc_ar": "الزي الملكي الأصيل لحارس النيل",
+			"desc_en": "Original royal attire of the Nile Guardian",
+			"cost": 0,
+			"currency": "gems",
+			"icon": "res://assets/icons/hero_young_pharaoh.png"
+		},
+		{
+			"id": "scarab_emerald",
+			"name_ar": "مهندس الكرنك الزمردي",
+			"name_en": "Emerald Scarab Engineer",
+			"desc_ar": "درع زمردي مطعّم بنقوش الكرنك",
+			"desc_en": "Emerald scarab armor crafted in Karnak",
+			"cost": 20,
+			"currency": "gems",
+			"icon": "res://assets/icons/hero_karnak_engineer.png"
+		},
+		{
+			"id": "anubis_obsidian",
+			"name_ar": "حارس الصحراء الأوبسيدي",
+			"name_en": "Anubis Obsidian Guardian",
+			"desc_ar": "درع ليلي مهيب بقوة الصحراء",
+			"desc_en": "Obsidian desert armor of ancient guardians",
+			"cost": 30,
+			"currency": "gems",
+			"icon": "res://assets/icons/hero_desert_guardian.png"
+		},
+		{
+			"id": "ra_solar",
+			"name_ar": "حكيم النيل الشمسي",
+			"name_en": "Ra Solar Sage",
+			"desc_ar": "تاج الشمس الذهبي وإشراقة رع",
+			"desc_en": "Radiant golden mantle of the Solar Sage",
+			"cost": 45,
+			"currency": "gems",
+			"icon": "res://assets/icons/hero_nile_mage.png"
+		}
+	],
+	"missions": [
+		{
+			"id": "m_daily_smash_15",
+			"scope": "daily",
+			"title_ar": "حطّم 15 هدفاً في الساحة",
+			"title_en": "Smash 15 targets in the Arena",
+			"metric": "targets_smashed",
+			"target": 15,
+			"reward_gold": 150,
+			"reward_gems": 0
+		},
+		{
+			"id": "m_daily_win_2",
+			"scope": "daily",
+			"title_ar": "فُز في دورين متتاليين",
+			"title_en": "Win 2 Arena levels",
+			"metric": "levels_won",
+			"target": 2,
+			"reward_gold": 220,
+			"reward_gems": 2
+		},
+		{
+			"id": "m_daily_smash_40",
+			"scope": "daily",
+			"title_ar": "سحق شامل: 40 هدفاً",
+			"title_en": "Total Smash: 40 targets",
+			"metric": "targets_smashed",
+			"target": 40,
+			"reward_gold": 350,
+			"reward_gems": 3
+		},
+		{
+			"id": "m_weekly_win_10",
+			"scope": "weekly",
+			"title_ar": "تحدي الأسبوع: الفوز في 10 أدوار",
+			"title_en": "Weekly Challenge: Win 10 levels",
+			"metric": "levels_won",
+			"target": 10,
+			"reward_gold": 750,
+			"reward_gems": 8
+		},
+		{
+			"id": "m_weekly_smash_120",
+			"scope": "weekly",
+			"title_ar": "أسطورة التدمير: حطّم 120 هدفاً",
+			"title_en": "Destruction Legend: Smash 120 targets",
+			"metric": "targets_smashed",
+			"target": 120,
+			"reward_gold": 1200,
+			"reward_gems": 15
+		}
+	],
+	"wheel_wedges": [
+		{
+			"id": "w_gold_150",
+			"label_ar": "150 ذهب",
+			"label_en": "150 Gold",
+			"type": "gold",
+			"amount": 150,
+			"color_hex": "#1b52cc"
+		},
+		{
+			"id": "w_gems_3",
+			"label_ar": "3 جواهر",
+			"label_en": "3 Gems",
+			"type": "gems",
+			"amount": 3,
+			"color_hex": "#7b32d4"
+		},
+		{
+			"id": "w_gold_300",
+			"label_ar": "300 ذهب",
+			"label_en": "300 Gold",
+			"type": "gold",
+			"amount": 300,
+			"color_hex": "#f5c028"
+		},
+		{
+			"id": "w_hearts_full",
+			"label_ar": "قلوب كاملة",
+			"label_en": "Full Hearts",
+			"type": "hearts",
+			"amount": 5,
+			"color_hex": "#e02a46"
+		},
+		{
+			"id": "w_gold_500",
+			"label_ar": "500 ذهب",
+			"label_en": "500 Gold",
+			"type": "gold",
+			"amount": 500,
+			"color_hex": "#12a858"
+		},
+		{
+			"id": "w_gems_6",
+			"label_ar": "6 جواهر",
+			"label_en": "6 Gems",
+			"type": "gems",
+			"amount": 6,
+			"color_hex": "#12388c"
+		},
+		{
+			"id": "w_gold_200",
+			"label_ar": "200 ذهب",
+			"label_en": "200 Gold",
+			"type": "gold",
+			"color_hex": "#d98218"
+		},
+		{
+			"id": "w_gems_12",
+			"label_ar": "12 جوهرة",
+			"label_en": "12 Gems",
+			"type": "gems",
+			"amount": 12,
+			"color_hex": "#0f8c9e"
+		}
+	],
+	"season": {
+		"id": "season_1_eye_of_horus",
+		"title_ar": "الموسم 1 — عين حورس",
+		"title_en": "Season 1 — Eye of Horus",
+		"max_xp": 600,
+		"premium_enabled": false,
+		"premium_note_ar": "المسار المميز مغلق مؤقتاً حتى تفعيل متجر الشراء الرسمي.",
+		"premium_note_en": "Premium Pass is disabled until Store billing is enabled.",
+		"tiers": [
+			{
+				"id": "s1_t1",
+				"tier": 1,
+				"required_xp": 100,
+				"label_ar": "250 ذهب",
+				"label_en": "250 Gold",
+				"reward": {"type": "gold", "value": 250}
+			},
+			{
+				"id": "s1_t2",
+				"tier": 2,
+				"required_xp": 200,
+				"label_ar": "5 جواهر",
+				"label_en": "5 Gems",
+				"reward": {"type": "gems", "value": 5}
+			},
+			{
+				"id": "s1_t3",
+				"tier": 3,
+				"required_xp": 300,
+				"label_ar": "450 ذهب",
+				"label_en": "450 Gold",
+				"reward": {"type": "gold", "value": 450}
+			},
+			{
+				"id": "s1_t4",
+				"tier": 4,
+				"required_xp": 400,
+				"label_ar": "كرة جمشت حورس",
+				"label_en": "Horus Amethyst Ball",
+				"reward": {"type": "ball", "value": "horus_amethyst"}
+			},
+			{
+				"id": "s1_t5",
+				"tier": 5,
+				"required_xp": 500,
+				"label_ar": "12 جوهرة",
+				"label_en": "12 Gems",
+				"reward": {"type": "gems", "value": 12}
+			},
+			{
+				"id": "s1_t6",
+				"tier": 6,
+				"required_xp": 600,
+				"label_ar": "زي مهندس الكرنك الزمردي",
+				"label_en": "Emerald Scarab Skin",
+				"reward": {"type": "skin", "value": "scarab_emerald"}
+			}
+		]
+	},
+	"leaderboard": [
+		{
+			"rank": 1,
+			"name_ar": "أحمد الجارحي",
+			"name_en": "Ahmed Elgarhy",
+			"score": 4890,
+			"level": 24,
+			"icon": "res://assets/icons/hero_nile_mage.png"
+		},
+		{
+			"rank": 2,
+			"name_ar": "رمسيس الذهبي",
+			"name_en": "Golden Ramses",
+			"score": 4420,
+			"level": 21,
+			"icon": "res://assets/icons/hero_young_pharaoh.png"
+		},
+		{
+			"rank": 3,
+			"name_ar": "حارس الكرنك",
+			"name_en": "Karnak Warden",
+			"score": 3980,
+			"level": 19,
+			"icon": "res://assets/icons/hero_karnak_engineer.png"
+		},
+		{
+			"rank": 4,
+			"name_ar": "صقر النيل",
+			"name_en": "Nile Falcon",
+			"score": 3450,
+			"level": 16,
+			"icon": "res://assets/icons/hero_desert_guardian.png"
+		},
+		{
+			"rank": 5,
+			"name_ar": "بطل الجيزة",
+			"name_en": "Giza Champion",
+			"score": 2890,
+			"level": 14,
+			"icon": "res://assets/icons/hero_young_pharaoh.png"
+		},
+		{
+			"rank": 6,
+			"name_ar": "زهرة اللوتس",
+			"name_en": "Lotus Striker",
+			"score": 2340,
+			"level": 11,
+			"icon": "res://assets/icons/hero_nile_mage.png"
+		}
+	]
+}

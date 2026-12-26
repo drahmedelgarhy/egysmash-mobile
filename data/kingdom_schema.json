@@ -1,0 +1,628 @@
+{
+  "gridCell": 0.5,
+  "playerRadius": 0.65,
+  "fountain": {
+    "id": "central_fountain",
+    "x": 0,
+    "z": 0,
+    "radius": 2.65
+  },
+  "visualStyles": [
+    {
+      "id": "sandstone_classic",
+      "nameKey": "cityStyleClassic",
+      "costCurrency": "coins",
+      "cost": 0,
+      "trimHex": 1726171,
+      "goldEmissiveHex": 2825474
+    },
+    {
+      "id": "emerald_oasis",
+      "nameKey": "cityStyleEmerald",
+      "costCurrency": "coins",
+      "cost": 1200,
+      "trimHex": 829032,
+      "goldEmissiveHex": 538660
+    },
+    {
+      "id": "royal_amethyst",
+      "nameKey": "cityStyleAmethyst",
+      "costCurrency": "coins",
+      "cost": 1800,
+      "trimHex": 8072383,
+      "goldEmissiveHex": 2887247
+    },
+    {
+      "id": "golden_pharaoh",
+      "nameKey": "cityStyleGolden",
+      "costCurrency": "diamonds",
+      "cost": 16,
+      "trimHex": 16097024,
+      "goldEmissiveHex": 5189376
+    }
+  ],
+  "landZones": [
+    {
+      "id": "core_plaza",
+      "nameKey": "cityZoneCore",
+      "unlockedByDefault": true,
+      "costCurrency": "diamonds",
+      "cost": 0,
+      "minX": -17.5,
+      "maxX": 13.5,
+      "minZ": -17.5,
+      "maxZ": 17.5
+    },
+    {
+      "id": "east_oasis",
+      "nameKey": "cityZoneEastOasis",
+      "unlockedByDefault": false,
+      "costCurrency": "diamonds",
+      "cost": 25,
+      "altGoldCost": 2200,
+      "minX": 13.5,
+      "maxX": 23.5,
+      "minZ": -15.5,
+      "maxZ": 15.5
+    },
+    {
+      "id": "west_bazaar_district",
+      "nameKey": "cityZoneWestBazaar",
+      "unlockedByDefault": false,
+      "costCurrency": "coins",
+      "cost": 1600,
+      "minX": -26.5,
+      "maxX": -17.5,
+      "minZ": -15.5,
+      "maxZ": 15.5
+    },
+    {
+      "id": "north_royal_gardens",
+      "nameKey": "cityZoneNorthGardens",
+      "unlockedByDefault": false,
+      "costCurrency": "coins",
+      "cost": 2400,
+      "minX": -15.5,
+      "maxX": 13.5,
+      "minZ": -26.5,
+      "maxZ": -17.5
+    },
+    {
+      "id": "south_festival_harbor",
+      "nameKey": "cityZoneSouthHarbor",
+      "unlockedByDefault": false,
+      "costCurrency": "diamonds",
+      "cost": 28,
+      "altGoldCost": 3200,
+      "minX": -15.5,
+      "maxX": 13.5,
+      "minZ": 17.5,
+      "maxZ": 26.5
+    }
+  ],
+  "catalog": {
+    "royal_palace": {
+      "type": "royal_palace",
+      "category": "core",
+      "interactive": true,
+      "movable": true,
+      "buildable": false,
+      "removable": false,
+      "maxCount": 1,
+      "nameKey": "bldRoyalPalace",
+      "descKey": "bldRoyalPalaceDesc",
+      "icon": "./assets/icons/ico_pyramid.png",
+      "footprint": {
+        "w": 6.4,
+        "d": 4.8
+      },
+      "interactRadius": 5.4,
+      "maxLevel": 5,
+      "upgradeCurrency": "coins",
+      "upgradeBaseCost": 450,
+      "upgradeStepMult": 1.65,
+      "colorHex": "#f5b818",
+      "actionType": "palace"
+    },
+    "gold_mine": {
+      "type": "gold_mine",
+      "category": "core",
+      "interactive": true,
+      "movable": true,
+      "buildable": false,
+      "removable": false,
+      "maxCount": 1,
+      "nameKey": "bldGoldMine",
+      "descKey": "bldGoldMineDesc",
+      "icon": "./assets/icons/ico_coin.png",
+      "footprint": {
+        "w": 4.6,
+        "d": 4
+      },
+      "interactRadius": 4.4,
+      "maxLevel": 5,
+      "upgradeCurrency": "coins",
+      "upgradeBaseCost": 300,
+      "upgradeStepMult": 1.6,
+      "yieldCurrency": "coins",
+      "yieldPerMinBase": 120,
+      "yieldCapBase": 400,
+      "colorHex": "#ffca28",
+      "actionType": "gold_mine"
+    },
+    "gem_temple": {
+      "type": "gem_temple",
+      "category": "core",
+      "interactive": true,
+      "movable": true,
+      "buildable": false,
+      "removable": false,
+      "maxCount": 1,
+      "nameKey": "bldGemTemple",
+      "descKey": "bldGemTempleDesc",
+      "icon": "./assets/icons/icon_diamond.png",
+      "footprint": {
+        "w": 4.2,
+        "d": 4.2
+      },
+      "interactRadius": 4.4,
+      "maxLevel": 5,
+      "upgradeCurrency": "coins",
+      "upgradeBaseCost": 400,
+      "upgradeStepMult": 1.7,
+      "yieldCurrency": "diamonds",
+      "yieldPerMinBase": 3,
+      "yieldCapBase": 12,
+      "colorHex": "#9d4edd",
+      "actionType": "gem_temple"
+    },
+    "cannon_workshop": {
+      "type": "cannon_workshop",
+      "category": "core",
+      "interactive": true,
+      "movable": true,
+      "buildable": false,
+      "removable": false,
+      "maxCount": 1,
+      "nameKey": "bldCannonWorkshop",
+      "descKey": "bldCannonWorkshopDesc",
+      "icon": "./assets/icons/cannon_royal_gold.png",
+      "footprint": {
+        "w": 4.6,
+        "d": 4
+      },
+      "interactRadius": 4.5,
+      "maxLevel": 5,
+      "upgradeCurrency": "coins",
+      "upgradeBaseCost": 350,
+      "upgradeStepMult": 1.65,
+      "colorHex": "#1b6bff",
+      "actionType": "cannon_workshop"
+    },
+    "hero_academy": {
+      "type": "hero_academy",
+      "category": "core",
+      "interactive": true,
+      "movable": true,
+      "buildable": false,
+      "removable": false,
+      "maxCount": 1,
+      "nameKey": "bldHeroAcademy",
+      "descKey": "bldHeroAcademyDesc",
+      "icon": "./assets/icons/hero_young_pharaoh.png",
+      "footprint": {
+        "w": 4.6,
+        "d": 4
+      },
+      "interactRadius": 4.5,
+      "maxLevel": 5,
+      "upgradeCurrency": "coins",
+      "upgradeBaseCost": 350,
+      "upgradeStepMult": 1.65,
+      "colorHex": "#0ca367",
+      "actionType": "hero_academy"
+    },
+    "sandstone_road": {
+      "type": "sandstone_road",
+      "category": "roads",
+      "walkable": true,
+      "interactive": false,
+      "movable": true,
+      "buildable": true,
+      "removable": true,
+      "maxCount": 40,
+      "nameKey": "bldSandstoneRoad",
+      "descKey": "bldSandstoneRoadDesc",
+      "icon": "./assets/icons/ico_map.png",
+      "footprint": {
+        "w": 2.5,
+        "d": 2.5
+      },
+      "interactRadius": 0,
+      "maxLevel": 1,
+      "costCurrency": "coins",
+      "cost": 80,
+      "colorHex": "#e6c58b"
+    },
+    "royal_carpet_road": {
+      "type": "royal_carpet_road",
+      "category": "roads",
+      "walkable": true,
+      "interactive": false,
+      "movable": true,
+      "buildable": true,
+      "removable": true,
+      "maxCount": 24,
+      "nameKey": "bldRoyalCarpetRoad",
+      "descKey": "bldRoyalCarpetRoadDesc",
+      "icon": "./assets/icons/ico_trophy.png",
+      "footprint": {
+        "w": 2.5,
+        "d": 2.5
+      },
+      "interactRadius": 0,
+      "maxLevel": 1,
+      "costCurrency": "coins",
+      "cost": 160,
+      "colorHex": "#1b57d6"
+    },
+    "nile_villa": {
+      "type": "nile_villa",
+      "category": "buildings",
+      "interactive": true,
+      "movable": true,
+      "buildable": true,
+      "removable": true,
+      "maxCount": 8,
+      "nameKey": "bldNileVilla",
+      "descKey": "bldNileVillaDesc",
+      "icon": "./assets/icons/ico_pyramid.png",
+      "footprint": {
+        "w": 3.6,
+        "d": 3.2
+      },
+      "interactRadius": 3.8,
+      "maxLevel": 3,
+      "costCurrency": "coins",
+      "cost": 520,
+      "upgradeCurrency": "coins",
+      "upgradeBaseCost": 320,
+      "upgradeStepMult": 1.55,
+      "yieldCurrency": "coins",
+      "yieldPerMinBase": 48,
+      "yieldCapBase": 240,
+      "colorHex": "#f0b86e",
+      "actionType": "decor_info"
+    },
+    "grand_bazaar": {
+      "type": "grand_bazaar",
+      "category": "buildings",
+      "interactive": true,
+      "movable": true,
+      "buildable": true,
+      "removable": true,
+      "maxCount": 4,
+      "nameKey": "bldGrandBazaar",
+      "descKey": "bldGrandBazaarDesc",
+      "icon": "./assets/icons/ico_shop.png",
+      "footprint": {
+        "w": 4.4,
+        "d": 3.2
+      },
+      "interactRadius": 4.2,
+      "maxLevel": 3,
+      "costCurrency": "coins",
+      "cost": 780,
+      "upgradeCurrency": "coins",
+      "upgradeBaseCost": 420,
+      "upgradeStepMult": 1.6,
+      "yieldCurrency": "coins",
+      "yieldPerMinBase": 75,
+      "yieldCapBase": 360,
+      "colorHex": "#ff8a1f",
+      "actionType": "decor_info"
+    },
+    "festival_pavilion": {
+      "type": "festival_pavilion",
+      "category": "buildings",
+      "interactive": true,
+      "movable": true,
+      "buildable": true,
+      "removable": true,
+      "maxCount": 2,
+      "nameKey": "bldFestivalPavilion",
+      "descKey": "bldFestivalPavilionDesc",
+      "icon": "./assets/icons/ico_gift.png",
+      "footprint": {
+        "w": 4.6,
+        "d": 3.8
+      },
+      "interactRadius": 4.5,
+      "maxLevel": 3,
+      "costCurrency": "coins",
+      "cost": 920,
+      "upgradeCurrency": "coins",
+      "upgradeBaseCost": 480,
+      "upgradeStepMult": 1.6,
+      "colorHex": "#8e24e6",
+      "actionType": "festival_pavilion"
+    },
+    "royal_manor": {
+      "type": "royal_manor",
+      "category": "premium",
+      "interactive": true,
+      "movable": true,
+      "buildable": true,
+      "removable": true,
+      "maxCount": 4,
+      "nameKey": "bldRoyalManor",
+      "descKey": "bldRoyalManorDesc",
+      "icon": "./assets/icons/ico_star.png",
+      "footprint": {
+        "w": 4.2,
+        "d": 3.6
+      },
+      "interactRadius": 4.2,
+      "maxLevel": 3,
+      "costCurrency": "diamonds",
+      "cost": 14,
+      "upgradeCurrency": "coins",
+      "upgradeBaseCost": 450,
+      "upgradeStepMult": 1.6,
+      "yieldCurrency": "coins",
+      "yieldPerMinBase": 105,
+      "yieldCapBase": 480,
+      "colorHex": "#ffd43b",
+      "actionType": "decor_info"
+    },
+    "lotus_garden": {
+      "type": "lotus_garden",
+      "category": "decor",
+      "interactive": false,
+      "movable": true,
+      "buildable": true,
+      "removable": true,
+      "maxCount": 16,
+      "nameKey": "bldLotusGarden",
+      "descKey": "bldLotusGardenDesc",
+      "icon": "./assets/icons/ico_gift.png",
+      "footprint": {
+        "w": 2.5,
+        "d": 2.5
+      },
+      "interactRadius": 0,
+      "maxLevel": 1,
+      "costCurrency": "coins",
+      "cost": 220,
+      "colorHex": "#20c997"
+    },
+    "market_stall": {
+      "type": "market_stall",
+      "category": "buildings",
+      "interactive": true,
+      "movable": true,
+      "buildable": true,
+      "removable": true,
+      "maxCount": 8,
+      "nameKey": "bldMarketStall",
+      "descKey": "bldMarketStallDesc",
+      "icon": "./assets/icons/ico_shop.png",
+      "footprint": {
+        "w": 3.2,
+        "d": 2.3
+      },
+      "interactRadius": 3.3,
+      "maxLevel": 3,
+      "costCurrency": "coins",
+      "cost": 350,
+      "upgradeCurrency": "coins",
+      "upgradeBaseCost": 260,
+      "upgradeStepMult": 1.55,
+      "colorHex": "#ff922b",
+      "actionType": "decor_info"
+    },
+    "palm_oasis": {
+      "type": "palm_oasis",
+      "category": "decor",
+      "interactive": false,
+      "movable": true,
+      "buildable": true,
+      "removable": true,
+      "maxCount": 18,
+      "nameKey": "bldPalmOasis",
+      "descKey": "bldPalmOasisDesc",
+      "icon": "./assets/icons/ico_map.png",
+      "footprint": {
+        "w": 2.3,
+        "d": 2.3
+      },
+      "interactRadius": 0,
+      "maxLevel": 1,
+      "costCurrency": "coins",
+      "cost": 180,
+      "colorHex": "#2f9e44"
+    },
+    "sandstone_arch": {
+      "type": "sandstone_arch",
+      "category": "decor",
+      "interactive": false,
+      "movable": true,
+      "buildable": true,
+      "removable": true,
+      "maxCount": 10,
+      "nameKey": "bldSandstoneArch",
+      "descKey": "bldSandstoneArchDesc",
+      "icon": "./assets/icons/ico_trophy.png",
+      "footprint": {
+        "w": 3.4,
+        "d": 1.5
+      },
+      "interactRadius": 0,
+      "maxLevel": 1,
+      "costCurrency": "coins",
+      "cost": 420,
+      "colorHex": "#e6b86a"
+    },
+    "golden_obelisk": {
+      "type": "golden_obelisk",
+      "category": "premium",
+      "interactive": true,
+      "movable": true,
+      "buildable": true,
+      "removable": true,
+      "maxCount": 10,
+      "nameKey": "bldGoldenObelisk",
+      "descKey": "bldGoldenObeliskDesc",
+      "icon": "./assets/icons/ico_star.png",
+      "footprint": {
+        "w": 2.1,
+        "d": 2.1
+      },
+      "interactRadius": 3,
+      "maxLevel": 3,
+      "costCurrency": "diamonds",
+      "cost": 8,
+      "upgradeCurrency": "coins",
+      "upgradeBaseCost": 300,
+      "upgradeStepMult": 1.6,
+      "colorHex": "#ffd43b",
+      "actionType": "decor_info"
+    },
+    "crystal_fountain": {
+      "type": "crystal_fountain",
+      "category": "premium",
+      "interactive": true,
+      "movable": true,
+      "buildable": true,
+      "removable": true,
+      "maxCount": 6,
+      "nameKey": "bldCrystalFountain",
+      "descKey": "bldCrystalFountainDesc",
+      "icon": "./assets/icons/icon_diamond.png",
+      "footprint": {
+        "w": 2.8,
+        "d": 2.8
+      },
+      "interactRadius": 3.3,
+      "maxLevel": 1,
+      "costCurrency": "diamonds",
+      "cost": 12,
+      "colorHex": "#3bc9db",
+      "actionType": "decor_info"
+    },
+    "sphinx_monument": {
+      "type": "sphinx_monument",
+      "category": "premium",
+      "interactive": true,
+      "movable": true,
+      "buildable": true,
+      "removable": true,
+      "maxCount": 4,
+      "nameKey": "bldSphinxMonument",
+      "descKey": "bldSphinxMonumentDesc",
+      "icon": "./assets/icons/ico_flame.png",
+      "footprint": {
+        "w": 3.8,
+        "d": 2.4
+      },
+      "interactRadius": 3.7,
+      "maxLevel": 1,
+      "costCurrency": "diamonds",
+      "cost": 15,
+      "colorHex": "#f08c00",
+      "actionType": "decor_info"
+    }
+  },
+  "defaultCity": {
+    "version": 2,
+    "unlockedZones": [
+      "core_plaza"
+    ],
+    "visualStyle": "sandstone_classic",
+    "unlockedStyles": [
+      "sandstone_classic"
+    ],
+    "timeOfDay": "day",
+    "inventory": [],
+    "nextBuildingSeq": 12,
+    "buildings": [
+      {
+        "id": "bld_palace_1",
+        "type": "royal_palace",
+        "x": 0,
+        "z": -12,
+        "rotation": 0,
+        "level": 1,
+        "lastCollectedAt": 1798285139800
+      },
+      {
+        "id": "bld_mine_1",
+        "type": "gold_mine",
+        "x": -11.5,
+        "z": -5.5,
+        "rotation": 0.55,
+        "level": 1,
+        "lastCollectedAt": 1798285139800
+      },
+      {
+        "id": "bld_gem_1",
+        "type": "gem_temple",
+        "x": 9.5,
+        "z": -6,
+        "rotation": -0.55,
+        "level": 1,
+        "lastCollectedAt": 1798285139800
+      },
+      {
+        "id": "bld_workshop_1",
+        "type": "cannon_workshop",
+        "x": -11,
+        "z": 6.5,
+        "rotation": 0.75,
+        "level": 1,
+        "lastCollectedAt": 1798285139800
+      },
+      {
+        "id": "bld_academy_1",
+        "type": "hero_academy",
+        "x": 9.5,
+        "z": 6.5,
+        "rotation": -0.75,
+        "level": 1,
+        "lastCollectedAt": 1798285139800
+      },
+      {
+        "id": "bld_garden_1",
+        "type": "lotus_garden",
+        "x": -5,
+        "z": -7.5,
+        "rotation": 0,
+        "level": 1,
+        "lastCollectedAt": 1798285139800
+      },
+      {
+        "id": "bld_garden_2",
+        "type": "lotus_garden",
+        "x": 4.5,
+        "z": -7.5,
+        "rotation": 0,
+        "level": 1,
+        "lastCollectedAt": 1798285139800
+      },
+      {
+        "id": "bld_obelisk_1",
+        "type": "golden_obelisk",
+        "x": -5.5,
+        "z": 6,
+        "rotation": 0,
+        "level": 1,
+        "lastCollectedAt": 1798285139800
+      }
+    ],
+    "playerPos": {
+      "x": 0,
+      "z": 5.5,
+      "yaw": 3.141592653589793
+    }
+  }
+}

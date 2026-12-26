@@ -1,4 +1,4 @@
-name: Godot 4.8 JoltPhysics CI
+name: Godot 4.8 Full Test Suite CI
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 jobs:
-  jolt-tests:
+  godot-tests:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -24,5 +24,14 @@ jobs:
       - name: Import assets (headless)
         run: godot --headless --path . --import
 
-      - name: Run JoltPhysics & Smash Arena test suite
+      - name: Run Phase 1 — JoltPhysics Smash Arena Tests
         run: godot --headless --path . --script res://tests/test_jolt_arena.gd
+
+      - name: Run Phase 2 — Kingdom World 3D Tests
+        run: godot --headless --path . --script res://tests/test_kingdom.gd
+
+      - name: Run Phase 3A — Audio SFX & 3D VFX Tests
+        run: godot --headless --path . --script res://tests/test_audio_vfx.gd
+
+      - name: Run Phase 3B — Meta Progression & 5-Tab UI Tests
+        run: godot --headless --path . --script res://tests/test_meta_ui.gd
