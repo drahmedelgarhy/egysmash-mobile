@@ -153,23 +153,25 @@ func _setup_scene_nodes() -> void:
 	sky.sky_material = sky_mat
 	env.sky = sky
 	env.background_mode = Environment.BG_SKY
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.65
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.84, 0.90, 0.98)
+	env.ambient_light_energy = 0.32
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.02
+	env.tonemap_exposure = 0.78
 	_world_env.environment = env
 	add_child(_world_env)
 
 	_sun = DirectionalLight3D.new()
-	_sun.light_color = Color(1.0, 0.96, 0.86)
-	_sun.light_energy = 1.45
+	_sun.light_color = Color(1.0, 0.95, 0.85)
+	_sun.light_energy = 0.98
 	_sun.shadow_enabled = true
 	_sun.rotation_degrees = Vector3(-42.0, 28.0, 0.0)
 	add_child(_sun)
 
 	var fill := DirectionalLight3D.new()
-	fill.light_color = Color(0.68, 0.88, 1.0)
-	fill.light_energy = 0.42
+	fill.light_color = Color(0.68, 0.86, 1.0)
+	fill.light_energy = 0.24
 	fill.rotation_degrees = Vector3(-18.0, -140.0, 0.0)
 	add_child(fill)
 
@@ -277,18 +279,19 @@ func _build_hud() -> void:
 	root_ctl.add_child(top_margin)
 
 	var top_hbox := HBoxContainer.new()
+	top_hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	top_hbox.add_theme_constant_override("separation", 14)
 	top_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
 	top_margin.add_child(top_hbox)
 
-	var btn_prev := _make_pill_button("◀", Color(0.10, 0.28, 0.68))
+	var btn_prev := _make_pill_button("<", Color(0.10, 0.28, 0.68))
 	btn_prev.pressed.connect(func(): load_level(maxi(1, current_level_id - 1)))
 	top_hbox.add_child(btn_prev)
 
 	_lbl_level = _make_pill_label("الدور 1", Color(0.11, 0.34, 0.82), 34)
 	top_hbox.add_child(_lbl_level)
 
-	var btn_next := _make_pill_button("▶", Color(0.10, 0.28, 0.68))
+	var btn_next := _make_pill_button(">", Color(0.10, 0.28, 0.68))
 	btn_next.pressed.connect(func(): load_level(current_level_id + 1))
 	top_hbox.add_child(btn_next)
 
@@ -307,7 +310,7 @@ func _build_hud() -> void:
 	)
 	top_hbox.add_child(_btn_lang)
 
-	_btn_restart = _make_pill_button("↻", Color(0.76, 0.22, 0.26))
+	_btn_restart = _make_pill_button("إعادة", Color(0.76, 0.22, 0.26))
 	_btn_restart.pressed.connect(func(): load_level(current_level_id))
 	top_hbox.add_child(_btn_restart)
 
@@ -960,7 +963,8 @@ func _trigger_victory() -> void:
 	var gs := _gs()
 	var reward: Dictionary = gs.call("record_level_victory", current_level_id, current_run_id, stars, balls_left) if gs != null else {"gold_awarded": 100, "gems_awarded": 2}
 	_lbl_overlay_title.text = _tr_text("well_done")
-	var stars_str := "★".repeat(stars) + "☆".repeat(3 - stars)
+	var is_ar_v := (_loc() != null and bool(_loc().call("is_rtl")))
+	var stars_str := ("%d / 3 نجوم" % stars) if is_ar_v else ("%d / 3 Stars" % stars)
 	_lbl_overlay_sub.text = "%s\n%s  •  %s" % [
 		stars_str,
 		_tr_text("gold_reward") % int(reward.get("gold_awarded", 0)),
@@ -1004,3 +1008,5 @@ func _refresh_hud() -> void:
 	_lbl_balls.text = _tr_text("balls") % balls_left
 	_lbl_hint.text = _tr_text("aim_hint")
 	_btn_lang.text = _tr_text("lang_btn")
+	if _btn_restart != null:
+		_btn_restart.text = _tr_text("retry")

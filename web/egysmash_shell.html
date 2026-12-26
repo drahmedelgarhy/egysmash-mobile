@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0, viewport-fit=cover">
+		<title>EGYSMASH — Godot 4.8 + JoltPhysics</title>
+		<style>
+*, *::before, *::after {
+	box-sizing: border-box;
+}
+
+html, body {
+	margin: 0;
+	padding: 0;
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+	touch-action: none;
+	background: radial-gradient(circle at 50% 25%, #163d82 0%, #0a1f4a 55%, #050f26 100%);
+	color: #fff;
+	font-family: 'Cairo', 'Segoe UI', Tahoma, Arial, sans-serif;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+
+#stage {
+	position: relative;
+	width: min(100vw, calc(100dvh * 9 / 16));
+	height: min(100dvh, calc(100vw * 16 / 9));
+	background: #0f2961;
+	overflow: hidden;
+}
+
+@media (min-width: 640px) {
+	#stage {
+		height: min(96dvh, calc(100vw * 16 / 9));
+		width: calc(min(96dvh, calc(100vw * 16 / 9)) * 9 / 16);
+		border-radius: 26px;
+		border: 3px solid rgba(255, 211, 92, 0.72);
+		box-shadow: 0 24px 70px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.12) inset;
+	}
+}
+
+@media (max-width: 639px) {
+	#stage {
+		width: 100vw;
+		height: 100dvh;
+	}
+}
+
+#canvas {
+	display: block;
+	width: 100%;
+	height: 100%;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+#canvas:focus {
+	outline: none;
+}
+
+#status {
+	position: absolute;
+	inset: 0;
+	background: linear-gradient(180deg, #12367c 0%, #0a2254 60%, #071638 100%);
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	align-items: center;
+	gap: 18px;
+	padding: 28px;
+	visibility: hidden;
+	z-index: 10;
+}
+
+#status-splash {
+	max-width: 74%;
+	max-height: 36%;
+	object-fit: contain;
+	filter: drop-shadow(0 12px 28px rgba(0, 0, 0, 0.5));
+}
+
+#status-splash.show-image--false {
+	display: none;
+}
+
+#status-title {
+	font-size: 18px;
+	font-weight: 700;
+	color: #ffe38a;
+	letter-spacing: 0.3px;
+	text-align: center;
+}
+
+#status-sub {
+	font-size: 13px;
+	color: rgba(226, 238, 255, 0.82);
+	text-align: center;
+}
+
+#status-progress {
+	display: none;
+	width: 72%;
+	height: 12px;
+	border-radius: 999px;
+	overflow: hidden;
+	appearance: none;
+	-webkit-appearance: none;
+	background: rgba(255, 255, 255, 0.16);
+	border: 1px solid rgba(255, 214, 102, 0.5);
+}
+
+#status-progress::-webkit-progress-bar {
+	background: rgba(255, 255, 255, 0.14);
+	border-radius: 999px;
+}
+
+#status-progress::-webkit-progress-value {
+	background: linear-gradient(90deg, #27d37a, #ffd659);
+	border-radius: 999px;
+}
+
+#status-progress::-moz-progress-bar {
+	background: linear-gradient(90deg, #27d37a, #ffd659);
+	border-radius: 999px;
+}
+
+#status-notice {
+	display: none;
+	background-color: #5b2635;
+	border-radius: 12px;
+	border: 1px solid #d45d79;
+	color: #fff;
+	line-height: 1.5;
+	padding: 14px 18px;
+	text-align: center;
+	max-width: 90%;
+	font-size: 14px;
+}
+		</style>
+		$GODOT_HEAD_INCLUDE
+	</head>
+	<body>
+		<div id="stage">
+			<canvas id="canvas">
+				المتصفح لا يدعم عنصر Canvas.
+			</canvas>
+
+			<noscript>
+				الرجاء تفعيل JavaScript لتشغيل EGYSMASH.
+			</noscript>
+
+			<div id="status">
+				<img id="status-splash" class="$GODOT_SPLASH_CLASSES" src="$GODOT_SPLASH" alt="EGYSMASH">
+				<div id="status-title">جاري تحميل EGYSMASH...</div>
+				<progress id="status-progress"></progress>
+				<div id="status-sub">Godot 4.8 + JoltPhysics • نسخة المتصفح الفورية</div>
+				<div id="status-notice"></div>
+			</div>
+		</div>
+
+		<script src="$GODOT_URL"></script>
+		<script>
+const GODOT_CONFIG = $GODOT_CONFIG;
+const GODOT_THREADS_ENABLED = $GODOT_THREADS_ENABLED;
+
+(function () {
+	const stage = document.getElementById('stage');
+	const canvas = document.getElementById('canvas');
+	const statusOverlay = document.getElementById('status');
+	const statusProgress = document.getElementById('status-progress');
+	const statusTitle = document.getElementById('status-title');
+	const statusNotice = document.getElementById('status-notice');
+
+	function syncCanvasSize() {
+		const rect = stage.getBoundingClientRect();
+		const dpr = Math.min(window.devicePixelRatio || 1, 2);
+		const w = Math.max(320, Math.round(rect.width * dpr));
+		const h = Math.max(480, Math.round(rect.height * dpr));
+		if (canvas.width !== w || canvas.height !== h) {
+			canvas.width = w;
+			canvas.height = h;
+		}
+	}
+
+	syncCanvasSize();
+	window.addEventListener('resize', syncCanvasSize);
+	if (typeof ResizeObserver !== 'undefined') {
+		new ResizeObserver(syncCanvasSize).observe(stage);
+	}
+
+	GODOT_CONFIG.canvas = canvas;
+	GODOT_CONFIG.canvasResizePolicy = 0;
+
+	const engine = new Engine(GODOT_CONFIG);
+
+	let initializing = true;
+	let statusMode = '';
+
+	function setStatusMode(mode) {
+		if (statusMode === mode || !initializing) {
+			return;
+		}
+		if (mode === 'hidden') {
+			statusOverlay.remove();
+			initializing = false;
+			syncCanvasSize();
+			return;
+		}
+		statusOverlay.style.visibility = 'visible';
+		statusProgress.style.display = mode === 'progress' ? 'block' : 'none';
+		statusNotice.style.display = mode === 'notice' ? 'block' : 'none';
+		statusMode = mode;
+	}
+
+	function setStatusNotice(text) {
+		while (statusNotice.lastChild) {
+			statusNotice.removeChild(statusNotice.lastChild);
+		}
+		const lines = text.split('\n');
+		lines.forEach((line) => {
+			statusNotice.appendChild(document.createTextNode(line));
+			statusNotice.appendChild(document.createElement('br'));
+		});
+	}
+
+	function displayFailureNotice(err) {
+		console.error(err);
+		if (err instanceof Error) {
+			setStatusNotice(err.message);
+		} else if (typeof err === 'string') {
+			setStatusNotice(err);
+		} else {
+			setStatusNotice('حدث خطأ غير متوقع أثناء تشغيل اللعبة.');
+		}
+		setStatusMode('notice');
+		initializing = false;
+	}
+
+	const missing = Engine.getMissingFeatures({
+		threads: GODOT_THREADS_ENABLED,
+	});
+
+	if (missing.length !== 0) {
+		displayFailureNotice('المتصفح يفتقد الميزات التالية لتشغيل اللعبة:\n' + missing.join('\n'));
+	} else {
+		setStatusMode('progress');
+		engine.startGame({
+			'onProgress': function (current, total) {
+				if (current > 0 && total > 0) {
+					statusProgress.value = current;
+					statusProgress.max = total;
+					const pct = Math.min(100, Math.round((current / total) * 100));
+					statusTitle.textContent = 'جاري تحميل EGYSMASH... ' + pct + '%';
+				} else {
+					statusProgress.removeAttribute('value');
+					statusProgress.removeAttribute('max');
+				}
+			},
+		}).then(() => {
+			setStatusMode('hidden');
+		}, displayFailureNotice);
+	}
+}());
+		</script>
+	</body>
+</html>

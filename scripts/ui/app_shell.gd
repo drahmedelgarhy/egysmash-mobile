@@ -202,6 +202,7 @@ func _play_sfx(event_name: String) -> void:
 
 func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	theme = UiTheme.build_app_theme()
 	_load_catalog()
 	_build_ui()
@@ -261,6 +262,7 @@ func _build_ui() -> void:
 	# Royal Blue full background
 	_bg_rect = ColorRect.new()
 	_bg_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_bg_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_bg_rect.color = UiTheme.ROYAL_BLUE_DEEP
 	add_child(_bg_rect)
 
@@ -272,10 +274,12 @@ func _build_ui() -> void:
 	_shell_chrome = Control.new()
 	_shell_chrome.name = "ShellChrome"
 	_shell_chrome.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_shell_chrome.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_shell_chrome)
 
 	var main_vbox := VBoxContainer.new()
 	main_vbox.set_anchors_preset(Control.PRESET_FULL_RECT)
+	main_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	main_vbox.add_theme_constant_override("separation", 0)
 	_shell_chrome.add_child(main_vbox)
 
@@ -283,6 +287,7 @@ func _build_ui() -> void:
 
 	_content_host = Control.new()
 	_content_host.name = "ContentHost"
+	_content_host.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_content_host.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_content_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	main_vbox.add_child(_content_host)
@@ -870,7 +875,7 @@ func _refresh_top_bar() -> void:
 	if _btn_lang != null:
 		_btn_lang.text = _tr("lang_btn")
 	if _btn_arena_back != null:
-		_btn_arena_back.text = "◀  " + _tr("back_home")
+		_btn_arena_back.text = _tr("back_home")
 
 
 func _refresh_nav_styles() -> void:
@@ -923,9 +928,9 @@ func _refresh_home_view() -> void:
 
 	if _lbl_home_stats != null:
 		if _is_ar():
-			_lbl_home_stats.text = "الدور الحالي: %d  •  النجوم: %d ★  •  الأهداف المحطمة: %d  •  الانتصارات: %d" % [current_lv, total_stars, smashed, levels_won]
+			_lbl_home_stats.text = "الدور الحالي: %d  •  النجوم: %d  •  الأهداف المحطمة: %d  •  الانتصارات: %d" % [current_lv, total_stars, smashed, levels_won]
 		else:
-			_lbl_home_stats.text = "Level %d  •  Stars: %d ★  •  Smashed: %d  •  Wins: %d" % [current_lv, total_stars, smashed, levels_won]
+			_lbl_home_stats.text = "Level %d  •  Stars: %d  •  Smashed: %d  •  Wins: %d" % [current_lv, total_stars, smashed, levels_won]
 
 	var season_dict: Dictionary = _catalog.get("season", {}) as Dictionary
 	var max_xp: int = maxi(100, int(season_dict.get("max_xp", 600)))
@@ -1287,7 +1292,7 @@ func _make_leaderboard_row(rank: int, title: String, score: int, level: int, ico
 	h.add_child(n_lbl)
 
 	var s_lbl := Label.new()
-	s_lbl.text = ("%d ★  •  دور %d" % [score, level]) if _is_ar() else ("%d pts  •  Lv %d" % [score, level])
+	s_lbl.text = ("%d نقطة  •  دور %d" % [score, level]) if _is_ar() else ("%d pts  •  Lv %d" % [score, level])
 	UiTheme.style_label(s_lbl, 19, UiTheme.TEXT_GOLD)
 	h.add_child(s_lbl)
 	return pc
@@ -1470,7 +1475,7 @@ func _populate_cannon_upgrades(box: VBoxContainer) -> void:
 		info.add_child(lbl_name)
 
 		var lbl_stat := Label.new()
-		lbl_stat.text = cur_txt if is_max else ("%s  →  %s" % [cur_txt, nxt_txt])
+		lbl_stat.text = cur_txt if is_max else ("%s  >  %s" % [cur_txt, nxt_txt])
 		UiTheme.style_label(lbl_stat, 20, UiTheme.TEXT_GOLD)
 		info.add_child(lbl_stat)
 
@@ -1807,7 +1812,7 @@ func launch_arena(level_id: int = -1) -> bool:
 	_btn_arena_back.offset_bottom = -36.0
 	_btn_arena_back.offset_right = 210.0
 	_btn_arena_back.offset_top = -104.0
-	_btn_arena_back.text = "◀  " + _tr("back_home")
+	_btn_arena_back.text = _tr("back_home")
 	UiTheme.apply_3d_button(_btn_arena_back, UiTheme.ROYAL_BLUE_DARK, UiTheme.RICH_GOLD, 22, 20)
 	_btn_arena_back.pressed.connect(exit_arena)
 	root_ctl.add_child(_btn_arena_back)

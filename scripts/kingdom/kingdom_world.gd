@@ -339,6 +339,8 @@ func _setup_camera_and_lighting() -> void:
 	_sun.name = "SunLight"
 	_sun.shadow_enabled = true
 	_sun.directional_shadow_max_distance = 75.0
+	if OS.has_feature("web"):
+		_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
 	add_child(_sun)
 
 	_fill_light = DirectionalLight3D.new()
@@ -1008,7 +1010,7 @@ func _spawn_single_building_node(b: Dictionary) -> Node3D:
 	if blv > 1:
 		var badge := Label3D.new()
 		badge.name = "LevelBadge"
-		badge.text = "★ Lv %d" % blv
+		badge.text = "Lv %d" % blv
 		badge.font_size = 44
 		badge.modulate = Color(1.0, 0.86, 0.24)
 		badge.outline_size = 8
@@ -1767,9 +1769,10 @@ func _populate_build_cards() -> void:
 		var btn := Button.new()
 		btn.custom_minimum_size = Vector2(180, 124)
 		var cost_info: Dictionary = schema.get_build_cost(tid)
-		var c_sym: String = "◆" if str(cost_info["currency"]) in ["gems", "diamonds"] else "●"
+		var is_ar_c: bool = (_loc() != null and bool(_loc().call("is_rtl")))
+		var c_sym: String = ("جوهرة" if is_ar_c else "Gems") if str(cost_info["currency"]) in ["gems", "diamonds"] else ("ذهب" if is_ar_c else "Gold")
 		var b_name: String = _tr_text(str(spec.get("nameKey", tid)))
-		btn.text = "%s\n%s %d" % [b_name, c_sym, int(cost_info["cost"])]
+		btn.text = "%s\n%d %s" % [b_name, int(cost_info["cost"]), c_sym]
 		var tex: Texture2D = _resolve_icon_tex(str(spec.get("icon", "")))
 		if tex != null:
 			btn.icon = tex
@@ -1839,8 +1842,8 @@ func _refresh_hud() -> void:
 	var gs: Node = _gs()
 	var g_val: int = int(gs.get("gold")) if gs != null else 0
 	var d_val: int = int(gs.get("gems")) if gs != null else 0
-	_lbl_gold.text = "● %d" % g_val
-	_lbl_gems.text = "◆ %d" % d_val
+	_lbl_gold.text = "%d" % g_val
+	_lbl_gems.text = "%d" % d_val
 
 	# Mode visibility invariants (joystick MUST hide during inspect & build!)
 	_joystick_root.visible = (active_mode == "explore")
