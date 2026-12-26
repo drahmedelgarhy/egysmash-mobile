@@ -7,29 +7,32 @@ const MODE_EXPLORE := "explore"
 const MODE_INSPECT := "inspect"
 const MODE_BUILD := "build"
 
-# Explore mode presets
-const EXPLORE_DEFAULT_DIST := 18.5
+# Explore mode presets (straight-north elevated 3rd-person/isometric overview matching reference)
+const EXPLORE_DEFAULT_DIST := 18.2
 const EXPLORE_MIN_DIST := 7.5
 const EXPLORE_MAX_DIST := 26.0
-const EXPLORE_DEFAULT_PITCH := 0.72
+const EXPLORE_ZOOM_PRESETS: Array[float] = [12.5, 18.2, 23.5]
+const EXPLORE_PITCH_PRESETS: Array[float] = [0.36, 0.44, 0.62]
+const EXPLORE_DEFAULT_PITCH := 0.44
 const EXPLORE_MIN_PITCH := 0.18
 const EXPLORE_MAX_PITCH := 1.05
-const EXPLORE_DEFAULT_YAW := PI + 0.35
-const EXPLORE_LOOK_HEIGHT := 1.35
-const EXPLORE_FORWARD_LEAD := 1.15
+const EXPLORE_DEFAULT_YAW := PI
+const EXPLORE_LOOK_HEIGHT := 1.55
+const EXPLORE_FORWARD_LEAD := 5.6
 
-# Build mode presets
-const BUILD_DEFAULT_DIST := 18.8
+# Build mode presets (steeper straight-north tactical plaza overview)
+const BUILD_DEFAULT_DIST := 18.5
 const BUILD_MIN_DIST := 11.0
 const BUILD_MAX_DIST := 30.0
-const BUILD_DEFAULT_PITCH := 0.78
+const BUILD_DEFAULT_PITCH := 0.66
 const BUILD_MIN_PITCH := 0.42
 const BUILD_MAX_PITCH := 1.18
+const BUILD_LOOK_HEIGHT := 0.90
 
 # Inspect mode defaults
-const INSPECT_DEFAULT_PITCH := 0.44
-const INSPECT_MIN_PITCH := 0.22
-const INSPECT_MAX_PITCH := 0.98
+const INSPECT_DEFAULT_PITCH := 0.36
+const INSPECT_MIN_PITCH := 0.16
+const INSPECT_MAX_PITCH := 0.96
 
 const TYPE_HEIGHTS := {
 	"royal_palace": 6.82,
@@ -57,6 +60,16 @@ func estimate_building_height(type_id: String) -> float:
 	if TYPE_HEIGHTS.has(type_id):
 		return float(TYPE_HEIGHTS[type_id])
 	return 3.5
+
+
+func get_explore_preset(idx: int) -> Dictionary:
+	var n: int = EXPLORE_ZOOM_PRESETS.size()
+	var i: int = posmod(idx, n)
+	return {
+		"index": i,
+		"dist": EXPLORE_ZOOM_PRESETS[i],
+		"pitch": EXPLORE_PITCH_PRESETS[i],
+	}
 
 
 func get_mode_defaults(mode: String) -> Dictionary:
@@ -97,16 +110,16 @@ func compute_inspect_frame(building: Dictionary, spec: Dictionary) -> Dictionary
 
 	var height: float = estimate_building_height(type_id)
 	var span: float = maxf(fp_w, fp_d)
-	var radius: float = maxf(span * 0.56, height * 0.48)
-	var focus_y: float = clampf(height * 0.42, 0.65, 2.85)
+	var radius: float = maxf(span * 0.54, height * 0.44)
+	var focus_y: float = clampf(height * 0.44, 0.75, 2.85)
 	var focus := Vector3(bx, focus_y, bz)
 
-	var dist: float = clampf(radius * 2.95 + 3.2, 7.6, 17.5)
-	var min_dist: float = clampf(radius * 1.75 + 1.8, 4.8, 10.5)
+	var dist: float = clampf(radius * 2.55 + 2.6, 6.8, 15.2)
+	var min_dist: float = clampf(radius * 1.55 + 1.6, 4.4, 9.8)
 	var max_dist: float = clampf(dist + 8.5, 14.0, 27.0)
-	var pitch: float = 0.62 if height < 1.2 else INSPECT_DEFAULT_PITCH
-	# Buildings face local +Z; placing yaw at rot + PI + 0.28 puts camera at front 3/4 hero angle
-	var yaw: float = rot + PI + 0.28
+	var pitch: float = 0.56 if height < 1.2 else INSPECT_DEFAULT_PITCH
+	# Buildings face local +Z; placing yaw at rot + PI + 0.26 puts camera at front 3/4 hero angle
+	var yaw: float = rot + PI + 0.26
 
 	return {
 		"focus": focus,
@@ -137,7 +150,7 @@ func clamp_for_mode(
 		min_p = BUILD_MIN_PITCH
 		max_p = BUILD_MAX_PITCH
 	elif mode == MODE_INSPECT:
-		min_d = float(inspect_bounds.get("min_dist", 5.0))
+		min_d = float(inspect_bounds.get("min_dist", 4.6))
 		max_d = float(inspect_bounds.get("max_dist", 24.0))
 		min_p = float(inspect_bounds.get("min_pitch", INSPECT_MIN_PITCH))
 		max_p = float(inspect_bounds.get("max_pitch", INSPECT_MAX_PITCH))
@@ -156,8 +169,8 @@ func get_forward_xz(yaw: float) -> Vector3:
 	return Vector3(sin(yaw), 0.0, cos(yaw))
 
 
-func compute_explore_focus(player_pos: Vector3, player_yaw: float) -> Vector3:
-	var lead: Vector3 = get_forward_xz(player_yaw) * EXPLORE_FORWARD_LEAD
+func compute_explore_focus(player_pos: Vector3, view_yaw: float) -> Vector3:
+	var lead: Vector3 = get_forward_xz(view_yaw) * EXPLORE_FORWARD_LEAD
 	return Vector3(player_pos.x + lead.x, player_pos.y + EXPLORE_LOOK_HEIGHT, player_pos.z + lead.z)
 
 

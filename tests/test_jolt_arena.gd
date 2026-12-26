@@ -323,8 +323,180 @@ func _run_all() -> void:
 	_assert(unstable_levels.is_empty(),
 		"All 24 handcrafted levels rest stably for 60 ticks with 0 target deaths (unstable=%s)" % str(unstable_levels))
 
-	arena.queue_free()
+	# 12. Sleek ball constants & Jolt gravity = 19.0 parity
+	var cfg_grav := float(ProjectSettings.get_setting("physics/3d/default_gravity", 0.0))
+	var sleek_consts_ok := (
+		is_equal_approx(cfg_grav, 19.0)
+		and is_equal_approx(SmashArena.GRAVITY, -19.0)
+		and is_equal_approx(SmashArena.BASE_BALL_RADIUS, 0.145)
+		and is_equal_approx(SmashArena.BALL_SPEED, 28.5)
+		and is_equal_approx(SmashArena.BALL_MASS, 2.65)
+		and is_equal_approx(ProjectileBall.BASE_BALL_RADIUS, 0.145)
+	)
+	gs.set("equipped_ball", "royal_blue")
+	arena.load_level(11, false)
 	await physics_frame
+	var sleek_ball: ProjectileBall = arena.fire_at(Vector3(0.0, 1.0, 0.0))
+	var sleek_runtime_ok := (
+		sleek_ball != null
+		and is_equal_approx(sleek_ball.ball_radius, 0.145)
+		and is_equal_approx(sleek_ball.mass, 2.65)
+		and sleek_ball.continuous_cd
+		and sleek_ball.linear_damp_mode == RigidBody3D.DAMP_MODE_REPLACE
+		and is_equal_approx(sleek_ball.linear_damp, 0.0)
+	)
+	_assert(sleek_consts_ok and sleek_runtime_ok,
+		"Sleek ball constants & Jolt gravity parity (g=%.1f, r=%.3f, v=%.1f, m=%.2f)" % [
+			cfg_grav, SmashArena.BASE_BALL_RADIUS, SmashArena.BALL_SPEED, SmashArena.BALL_MASS
+		])
+
+	# 13. Discrete-Euler aim accuracy: simulated landing vs actual JoltPhysics flight within 0.20 m
+	var euler_root := Node3D.new()
+	root.add_child(euler_root)
+	var euler_origin := Vector3(0.0, -0.50, 5.0)
+	var euler_targets: Array[Vector3] = [
+		Vector3(1.45, 1.35, 0.0),
+		Vector3(-1.75, 2.30, -0.5),
+	]
+	var max_jolt_err := 0.0
+	var max_sim_err := 0.0
+	var dots_within_bounds := true
+	for tgt in euler_targets:
+		var sol: Dictionary = SmashArena.solve_arcade_velocity(
+			euler_origin, tgt, SmashArena.BALL_SPEED, SmashArena.GRAVITY, SmashArena.FIXED_DT
+		)
+		var sim: Dictionary = arena.simulate_discrete_trajectory(
+			euler_origin, sol, 12, SmashArena.GRAVITY, SmashArena.FIXED_DT, SmashArena.BASE_BALL_RADIUS, false, 96
+		)
+		var pts: Array = sim.get("pts", []) as Array
+		if pts.size() < 4 or pts.size() > 16:
+			dots_within_bounds = false
+		var sim_hit: Vector3 = sim.get("hit_point", Vector3.ZERO) as Vector3
+		max_sim_err = maxf(max_sim_err, sim_hit.distance_to(tgt))
+
+		var test_ball := ProjectileBall.new()
+		test_ball.setup(SmashArena.BASE_BALL_RADIUS, SmashArena.BALL_MASS, 1, Color.BLUE, "royal_blue", "")
+		test_ball.collision_layer = 0
+		test_ball.collision_mask = 0
+		test_ball.position = euler_origin
+		test_ball.linear_velocity = sol["vel"] as Vector3
+		euler_root.add_child(test_ball)
+		var step_count := int(sol["steps"])
+		for _s in range(step_count):
+			await physics_frame
+		var jolt_err := test_ball.global_position.distance_to(sim_hit)
+		max_jolt_err = maxf(max_jolt_err, jolt_err)
+		test_ball.queue_free()
+		await physics_frame
+	euler_root.queue_free()
+	await physics_frame
+	_assert(dots_within_bounds and max_sim_err < 0.01 and max_jolt_err < 0.20,
+		"Discrete-Euler aim matches real JoltPhysics flight within 0.20m (max_jolt_err=%.4fm, max_sim_err=%.4fm, dots_ok=%s)" % [
+			max_jolt_err, max_sim_err, str(dots_within_bounds)
+		])
+
+	# 14. Shield-blocked aim -> coral red ring on Lv15, clear mint-emerald ring on Lv11, <=16 dots
+	arena.load_level(11, false)
+	for _i in range(5):
+		await physics_frame
+	var clear_target := Vector3(-1.35, 1.0, 0.0)
+	for p: DestructiblePiece in arena._active_pieces:
+		if p != null and is_instance_valid(p) and p.is_target:
+			clear_target = p.global_position
+			break
+	var aim_clear: Dictionary = arena.aim_at_world_point(clear_target, true)
+	var col_clear: Color = aim_clear.get("reticle_color", Color.BLACK) as Color
+	var clear_ok := (
+		not bool(aim_clear.get("is_blocked", true))
+		and int(aim_clear.get("dot_count", 0)) >= 4
+		and int(aim_clear.get("dot_count", 99)) <= 16
+		and col_clear.g > 0.85
+	)
+
+	arena.load_level(15, false)
+	for _i in range(5):
+		await physics_frame
+	var lv15_shield_entry: Dictionary = arena._moving_bodies[0] as Dictionary
+	var lv15_shield_body: AnimatableBody3D = lv15_shield_entry["body"] as AnimatableBody3D
+	var sp: Vector3 = lv15_shield_body.global_position
+	var aim_blocked: Dictionary = arena.aim_at_world_point(Vector3(sp.x, sp.y, 0.0), true)
+	var col_blocked: Color = aim_blocked.get("reticle_color", Color.BLACK) as Color
+	var blocked_ok := (
+		bool(aim_blocked.get("is_blocked", false))
+		and not bool(aim_blocked.get("hit_is_target", true))
+		and int(aim_blocked.get("dot_count", 99)) <= 16
+		and col_blocked.r > 0.90
+		and col_blocked.g < 0.45
+		and col_blocked.b < 0.45
+	)
+	_assert(clear_ok and blocked_ok,
+		"Trajectory dots <=16, clear aim mint-emerald (g=%.2f), Lv15 shield-blocked aim switches to coral red (r=%.2f,g=%.2f,b=%.2f, dots=%d)" % [
+			col_clear.g, col_blocked.r, col_blocked.g, col_blocked.b, int(aim_blocked.get("dot_count", 0))
+		])
+
+	# 15. Victory overlay elements, Defeat rescue, Pause Reduce Motion, & non-blocking Unlock overlay
+	arena.load_level(11, false)
+	await physics_frame
+	for p: DestructiblePiece in arena._active_pieces.duplicate():
+		if p != null and is_instance_valid(p) and p.is_target:
+			p.destroy_piece("test_victory_ui")
+	arena.force_expire_all_projectiles()
+	for _tick: int in range(90):
+		await physics_frame
+		if arena.get_gameplay_state_name() == "VICTORY":
+			break
+	var v_bg_node := arena._victory_overlay.get_node_or_null("VictoryBackdrop")
+	var v_modal_check := arena._victory_overlay.get_node_or_null("OverlayPanel")
+	var victory_ui_ok := (
+		arena._victory_overlay != null
+		and arena._victory_overlay.visible
+		and v_bg_node is ColorRect
+		and v_modal_check == null
+		and arena._victory_star_icons.size() == 3
+		and arena._victory_star_icons[1].custom_minimum_size.x > arena._victory_star_icons[0].custom_minimum_size.x
+		and arena._victory_gold_icon != null and arena._victory_gold_icon.texture != null
+		and arena._victory_xp_capsule != null and arena._victory_xp_capsule.visible
+		and arena._victory_gems_capsule != null and arena._victory_gems_capsule.visible
+		and arena._victory_progress_card != null and arena._victory_progress_card.visible
+		and arena._victory_unlock_icon != null and arena._victory_unlock_icon.texture != null
+		and arena._btn_pause_reduce_motion != null
+	)
+	_assert(victory_ui_ok,
+		"Victory overlay displays transparent full-screen backdrop (no navy modal box), 3 raised stars, gold stack, XP/gem capsules, and progress card")
+
+	# Defeat rescue + non-blocking Unlock overlay verification
+	gs.set("gold", 500)
+	arena.load_level(6)
+	await physics_frame
+	var headless_unlock_nonblocking := not arena.is_unlock_overlay_visible()
+	var shown_unlock := arena.show_unlock_overlay("woodBox") and arena.is_unlock_overlay_visible()
+	var shot_dismissed_unlock := arena.fire_at(Vector3(0.0, 1.0, 0.0)) != null and not arena.is_unlock_overlay_visible()
+	arena.force_expire_all_projectiles()
+	arena.balls_left = 0
+	arena._trigger_defeat()
+	var defeat_shown := arena._defeat_overlay.visible and arena.get_gameplay_state_name() == "DEFEAT"
+	arena._on_defeat_rescue_pressed()
+	var defeat_rescued := (
+		not arena._defeat_overlay.visible
+		and arena.get_gameplay_state_name() == "READY"
+		and arena.balls_left == 5
+	)
+	_assert(headless_unlock_nonblocking and shown_unlock and shot_dismissed_unlock and defeat_shown and defeat_rescued,
+		"Unlock overlay is non-blocking in headless & auto-dismisses on fire_at; Defeat overlay opens & +5 Balls rescue restores play cleanly")
+
+	arena.queue_free()
+	var sfx_node: Node = root.get_node_or_null("AudioSfx")
+	if sfx_node != null:
+		var pool_v: Variant = sfx_node.get("_pool")
+		if typeof(pool_v) == TYPE_ARRAY:
+			for p_var: Variant in (pool_v as Array):
+				if p_var is AudioStreamPlayer and is_instance_valid(p_var):
+					var pl := p_var as AudioStreamPlayer
+					pl.stop()
+					pl.stream = null
+	await create_timer(0.3).timeout
+	await physics_frame
+	await process_frame
 
 	print("=== SUMMARY: %d passed, %d failed ===" % [_passed, _failed])
 	quit(0 if _failed == 0 else 1)

@@ -2,13 +2,13 @@
 
 importer="font_data_dynamic"
 type="FontFile"
-uid="uid://ba071ddhh4lbo"
-path="res://.godot/imported/NunitoSans.ttf-3534d008ada260d85b28f151af816d8e.fontdata"
+uid="uid://k4y6s7dnuy4f"
+path="res://.godot/imported/BalooBhaijaan2.ttf-a5b48fee0407028abf89a6e8847e1ebb.fontdata"
 
 [deps]
 
-source_file="res://assets/fonts/NunitoSans.ttf"
-dest_files=["res://.godot/imported/NunitoSans.ttf-3534d008ada260d85b28f151af816d8e.fontdata"]
+source_file="res://assets/fonts/BalooBhaijaan2.ttf"
+dest_files=["res://.godot/imported/BalooBhaijaan2.ttf-a5b48fee0407028abf89a6e8847e1ebb.fontdata"]
 
 [params]
 

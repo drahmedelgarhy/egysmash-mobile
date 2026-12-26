@@ -2,7 +2,7 @@ class_name UiTheme
 extends RefCounted
 ## Approved Sunlit Commercial EGYSMASH Mobile Visual Theme & 3D Glossy Style Helpers.
 ## Vibrant Azure-Sky & Royal Blue (#1c78f5 / #0f4fc4), Rich Gold (#f7cb38),
-## Glossy Emerald (#1ec95c), Bilingual Typography (Cairo AR / Nunito Sans EN & Numeric),
+## Glossy Emerald (#1ec95c), Bilingual Typography (Baloo Bhaijaan 2 AR / Fredoka EN & Numeric),
 ## refined calm commercial borders, rounded clipping, and RTL/LTR helpers.
 
 const ROYAL_BLUE_DEEP := Color("#0d2d73")
@@ -46,9 +46,15 @@ const TEXT_WHITE := Color(1.0, 1.0, 1.0)
 const TEXT_GOLD := Color(1.0, 0.88, 0.32)
 const TEXT_MUTED := Color(0.84, 0.92, 1.0)
 
-const FONT_PATH := "res://assets/fonts/Cairo.ttf"
-const FONT_AR_PATH := "res://assets/fonts/Cairo.ttf"
-const FONT_EN_PATH := "res://assets/fonts/NunitoSans.ttf"
+# v2.0 parity with crown-smash-3d: Baloo Bhaijaan 2 (Arabic RTL, 600..800) +
+# Fredoka (English LTR & all numerals, 600..700, outlined). Both OFL variable fonts.
+const FONT_PATH := "res://assets/fonts/BalooBhaijaan2.ttf"
+const FONT_AR_PATH := "res://assets/fonts/BalooBhaijaan2.ttf"
+const FONT_EN_PATH := "res://assets/fonts/Fredoka.ttf"
+const AR_WEIGHT_MIN := 600
+const AR_WEIGHT_MAX := 800
+const EN_WEIGHT_MIN := 600
+const EN_WEIGHT_MAX := 700
 const DEFAULT_OUTLINE_COLOR := Color(0.03, 0.14, 0.36, 0.72)
 
 const TYPE_ROLES := {
@@ -62,10 +68,51 @@ const TYPE_ROLES := {
 	"currency": {"size": 20, "weight": 700, "numeric": true},
 }
 
+const GOLD_RIM := Color("#ffe67a")
+const GOLD_RIM_BRIGHT := Color("#fff394")
+
+const PILL_GOLD_TOP := Color("#2fb8ff")
+const PILL_GOLD_MID := Color("#1684f0")
+const PILL_GOLD_BOT := Color("#0f62cc")
+const PILL_GOLD_LIP := Color("#0a4699")
+
+const PILL_GEMS_TOP := Color("#34d6ff")
+const PILL_GEMS_MID := Color("#0ea4e8")
+const PILL_GEMS_BOT := Color("#0978bf")
+const PILL_GEMS_LIP := Color("#07558a")
+
+const PILL_HEARTS_TOP := Color("#ff6b98")
+const PILL_HEARTS_MID := Color("#ea356c")
+const PILL_HEARTS_BOT := Color("#c91e53")
+const PILL_HEARTS_LIP := Color("#8f1139")
+
+const GEAR_TOP := Color("#3ec4ff")
+const GEAR_MID := Color("#158bf2")
+const GEAR_BOT := Color("#0e66cc")
+const GEAR_LIP := Color("#0a4594")
+
+const PLAY_TOP := Color("#5cf56f")
+const PLAY_MID := Color("#22cf48")
+const PLAY_BOT := Color("#109b32")
+const PLAY_LIP := Color("#0b6c1f")
+
+const DOCK_TOP := Color("#42baff")
+const DOCK_MID := Color("#1882eb")
+const DOCK_BOT := Color("#0f62c7")
+const DOCK_ACTIVE_TOP := Color("#74e0ff")
+const DOCK_ACTIVE_MID := Color("#269bff")
+const DOCK_ACTIVE_BOT := Color("#136ee0")
+
+const TEAL_TILE_TOP := Color("#3ef0d0")
+const TEAL_TILE_MID := Color("#12b8a6")
+const TEAL_TILE_BOT := Color("#0a8d82")
+const TEAL_TILE_LIP := Color("#07665e")
+
 static var _base_font: Font = null
 static var _base_en_font: Font = null
 static var _font_cache: Dictionary = {}
 static var _tex_cache: Dictionary = {}
+static var _grad_cache: Dictionary = {}
 static var _subscreen_grad_tex: GradientTexture2D = null
 
 
@@ -97,29 +144,45 @@ static func get_nunito_font() -> Font:
 	return _base_en_font
 
 
-static func _clamp_font_weight(weight: int) -> int:
-	if weight <= 450:
-		return 400
-	if weight <= 550:
-		return 500
-	if weight <= 650:
-		return 600
-	return 700
+static func _clamp_font_weight(weight: int, lang: String = "ar") -> int:
+	# Snap to the approved crisp weights: AR 600/700/800, EN & numerals 600/700.
+	var w: int = 600
+	if weight >= 750:
+		w = 800
+	elif weight >= 650:
+		w = 700
+	if lang == "en":
+		return clampi(w, EN_WEIGHT_MIN, EN_WEIGHT_MAX)
+	return clampi(w, AR_WEIGHT_MIN, AR_WEIGHT_MAX)
+
+
+## Arabic base font (Baloo Bhaijaan 2). Legacy name kept for API compatibility.
+static func get_arabic_font() -> Font:
+	return get_cairo_font()
+
+
+## English/numeric base font (Fredoka). Legacy name kept for API compatibility.
+static func get_latin_font() -> Font:
+	return get_nunito_font()
 
 
 static func get_font(lang: String = "ar", weight: int = 700) -> Font:
 	var norm_lang: String = "en" if lang == "en" else "ar"
-	var w: int = _clamp_font_weight(weight)
+	var w: int = _clamp_font_weight(weight, norm_lang)
 	var cache_key: String = "%s:%d" % [norm_lang, w]
 	if _font_cache.has(cache_key):
 		return _font_cache[cache_key] as Font
 
-	var cairo_base: Font = get_cairo_font()
-	var base: Font = cairo_base
-	if norm_lang == "en":
-		var nunito_base: Font = get_nunito_font()
-		if nunito_base != null:
-			base = nunito_base
+	var ar_base: Font = get_cairo_font()
+	var en_base: Font = get_nunito_font()
+	var base: Font = ar_base
+	var fallback: Font = en_base
+	if norm_lang == "en" and en_base != null:
+		base = en_base
+		fallback = ar_base
+	if base == null:
+		base = fallback
+		fallback = null
 	if base == null:
 		return null
 
@@ -129,19 +192,19 @@ static func get_font(lang: String = "ar", weight: int = 700) -> Font:
 	if ts != null:
 		var wght_tag: int = ts.name_to_tag("wght")
 		fv.variation_opentype = {wght_tag: w}
-	if norm_lang == "en" and cairo_base != null and base != cairo_base:
-		fv.fallbacks = [cairo_base]
+	if fallback != null and fallback != base:
+		fv.fallbacks = [fallback]
 	_font_cache[cache_key] = fv
 	return fv
 
 
 static func get_numeric_font(weight: int = 700) -> Font:
-	return get_font("en", _clamp_font_weight(weight))
+	return get_font("en", weight)
 
 
 static func get_cairo_bold(weight: int = 700) -> Font:
-	# Clamped to crisp 400..700 to prevent variable-font distortion at 800/900
-	return get_font("ar", _clamp_font_weight(weight))
+	# Legacy name: returns Baloo Bhaijaan 2 snapped to 600/700/800.
+	return get_font("ar", weight)
 
 
 static func apply_text_style(
@@ -194,6 +257,9 @@ static func load_icon(path: String) -> Texture2D:
 
 
 static func get_vertical_gradient(top_col: Color, bottom_col: Color) -> GradientTexture2D:
+	var key := "2:%s:%s" % [top_col.to_html(true), bottom_col.to_html(true)]
+	if _grad_cache.has(key):
+		return _grad_cache[key] as GradientTexture2D
 	var grad := Gradient.new()
 	grad.set_color(0, top_col)
 	grad.set_color(1, bottom_col)
@@ -204,7 +270,156 @@ static func get_vertical_gradient(top_col: Color, bottom_col: Color) -> Gradient
 	tex.fill_to = Vector2(0.5, 1.0)
 	tex.width = 16
 	tex.height = 128
+	_grad_cache[key] = tex
 	return tex
+
+
+static func get_3stop_vertical_gradient(
+	top_col: Color,
+	mid_col: Color,
+	bottom_col: Color,
+	mid_offset: float = 0.55
+) -> GradientTexture2D:
+	var key := "3:%s:%s:%s:%.2f" % [
+		top_col.to_html(true),
+		mid_col.to_html(true),
+		bottom_col.to_html(true),
+		mid_offset,
+	]
+	if _grad_cache.has(key):
+		return _grad_cache[key] as GradientTexture2D
+	var grad := Gradient.new()
+	grad.offsets = PackedFloat32Array([0.0, mid_offset, 1.0])
+	grad.colors = PackedColorArray([top_col, mid_col, bottom_col])
+	var tex := GradientTexture2D.new()
+	tex.gradient = grad
+	tex.fill = GradientTexture2D.FILL_LINEAR
+	tex.fill_from = Vector2(0.5, 0.0)
+	tex.fill_to = Vector2(0.5, 1.0)
+	tex.width = 16
+	tex.height = 128
+	_grad_cache[key] = tex
+	return tex
+
+
+static func get_gloss_sheen_texture(top_alpha: float = 0.42, bottom_alpha: float = 0.0) -> GradientTexture2D:
+	return get_vertical_gradient(Color(1.0, 1.0, 1.0, top_alpha), Color(1.0, 1.0, 1.0, bottom_alpha))
+
+
+static func make_glossy_surface(
+	top_col: Color,
+	mid_col: Color,
+	bottom_col: Color,
+	border_col: Color,
+	border_w: int,
+	lip_col: Color,
+	lip_offset: float,
+	radius_tl: int,
+	radius_tr: int,
+	radius_bl: int,
+	radius_br: int,
+	sheen_alpha: float = 0.36,
+	sheen_frac: float = 0.46,
+	shadow_alpha: float = 0.30,
+	shadow_size: int = 10
+) -> Control:
+	var root := Control.new()
+	root.name = "GlossySurface"
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+
+	# 1. Crisp 3D extruded bottom lip + soft ambient shadow behind the body
+	if lip_offset > 0.0:
+		var lip := Panel.new()
+		lip.name = "Lip3D"
+		lip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		lip.set_anchors_preset(Control.PRESET_FULL_RECT)
+		lip.offset_top = lip_offset
+		lip.offset_bottom = lip_offset
+		var lip_sb := StyleBoxFlat.new()
+		lip_sb.bg_color = lip_col
+		lip_sb.corner_radius_top_left = radius_tl
+		lip_sb.corner_radius_top_right = radius_tr
+		lip_sb.corner_radius_bottom_left = radius_bl
+		lip_sb.corner_radius_bottom_right = radius_br
+		lip_sb.shadow_color = Color(0.02, 0.08, 0.24, shadow_alpha)
+		lip_sb.shadow_size = shadow_size
+		lip_sb.shadow_offset = Vector2(0.0, 4.0)
+		lip_sb.anti_aliasing = true
+		lip.add_theme_stylebox_override("panel", lip_sb)
+		root.add_child(lip)
+
+	# 2. Outer gold-bordered shell
+	var shell := Panel.new()
+	shell.name = "ShellBorder"
+	shell.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	shell.set_anchors_preset(Control.PRESET_FULL_RECT)
+	var shell_sb := StyleBoxFlat.new()
+	shell_sb.bg_color = bottom_col
+	shell_sb.border_color = border_col
+	shell_sb.border_width_left = border_w
+	shell_sb.border_width_top = border_w
+	shell_sb.border_width_right = border_w
+	shell_sb.border_width_bottom = border_w
+	shell_sb.corner_radius_top_left = radius_tl
+	shell_sb.corner_radius_top_right = radius_tr
+	shell_sb.corner_radius_bottom_left = radius_bl
+	shell_sb.corner_radius_bottom_right = radius_br
+	if lip_offset <= 0.0 and shadow_alpha > 0.0:
+		shell_sb.shadow_color = Color(0.02, 0.08, 0.24, shadow_alpha)
+		shell_sb.shadow_size = shadow_size
+		shell_sb.shadow_offset = Vector2(0.0, 3.0)
+	shell_sb.anti_aliasing = true
+	shell.add_theme_stylebox_override("panel", shell_sb)
+	root.add_child(shell)
+
+	# 3. Inner rounded clip mask holding 3-stop gradient + top specular sheen
+	var clip := Panel.new()
+	clip.name = "GradClip"
+	clip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	clip.set_anchors_preset(Control.PRESET_FULL_RECT)
+	clip.offset_left = float(border_w)
+	clip.offset_top = float(border_w)
+	clip.offset_right = -float(border_w)
+	clip.offset_bottom = -float(border_w)
+	clip.clip_children = CanvasItem.CLIP_CHILDREN_ONLY
+	var clip_sb := StyleBoxFlat.new()
+	clip_sb.bg_color = Color.WHITE
+	clip_sb.corner_radius_top_left = maxi(0, radius_tl - border_w)
+	clip_sb.corner_radius_top_right = maxi(0, radius_tr - border_w)
+	clip_sb.corner_radius_bottom_left = maxi(0, radius_bl - border_w)
+	clip_sb.corner_radius_bottom_right = maxi(0, radius_br - border_w)
+	clip_sb.anti_aliasing = true
+	clip.add_theme_stylebox_override("panel", clip_sb)
+	shell.add_child(clip)
+
+	var grad_rect := TextureRect.new()
+	grad_rect.name = "GradFill"
+	grad_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	grad_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	grad_rect.texture = get_3stop_vertical_gradient(top_col, mid_col, bottom_col)
+	grad_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	grad_rect.stretch_mode = TextureRect.STRETCH_SCALE
+	clip.add_child(grad_rect)
+
+	if sheen_alpha > 0.0:
+		var sheen := TextureRect.new()
+		sheen.name = "TopSpecular"
+		sheen.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		sheen.anchor_left = 0.0
+		sheen.anchor_right = 1.0
+		sheen.anchor_top = 0.0
+		sheen.anchor_bottom = sheen_frac
+		sheen.offset_left = 0.0
+		sheen.offset_right = 0.0
+		sheen.offset_top = 0.0
+		sheen.offset_bottom = 0.0
+		sheen.texture = get_gloss_sheen_texture(sheen_alpha, 0.02)
+		sheen.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		sheen.stretch_mode = TextureRect.STRETCH_SCALE
+		clip.add_child(sheen)
+
+	return root
 
 
 static func get_subscreen_bg_texture() -> GradientTexture2D:
@@ -471,21 +686,23 @@ static func apply_progress_style(bar: ProgressBar, fill_color: Color = EMERALD) 
 	bar.add_theme_stylebox_override("fill", fg_sb)
 
 
-static func make_notif_badge(text: String = "!", bg_col: Color = RUBY) -> PanelContainer:
+static func make_notif_badge(text: String = "!", bg_col: Color = RUBY, diameter: float = 36.0) -> PanelContainer:
 	var badge := PanelContainer.new()
 	badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	badge.custom_minimum_size = Vector2(36.0, 36.0)
+	badge.custom_minimum_size = Vector2(diameter, diameter)
+	var rad: int = int(ceilf(diameter * 0.5))
+	var bw: int = 3 if diameter >= 42.0 else 2
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = bg_col
 	sb.border_color = Color.WHITE
-	sb.set_border_width_all(2)
-	sb.set_corner_radius_all(18)
-	sb.content_margin_left = 4
-	sb.content_margin_right = 4
+	sb.set_border_width_all(bw)
+	sb.set_corner_radius_all(rad)
+	sb.content_margin_left = 2
+	sb.content_margin_right = 2
 	sb.content_margin_top = 0
 	sb.content_margin_bottom = 2
-	sb.shadow_color = Color(0.0, 0.0, 0.0, 0.38)
-	sb.shadow_size = 4
+	sb.shadow_color = Color(0.0, 0.0, 0.0, 0.42)
+	sb.shadow_size = 5
 	sb.shadow_offset = Vector2(0.0, 2.0)
 	sb.anti_aliasing = true
 	badge.add_theme_stylebox_override("panel", sb)
@@ -495,10 +712,10 @@ static func make_notif_badge(text: String = "!", bg_col: Color = RUBY) -> PanelC
 	lbl.text = text
 	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	lbl.add_theme_font_size_override("font_size", 20)
+	lbl.add_theme_font_size_override("font_size", int(roundf(diameter * 0.56)))
 	lbl.add_theme_color_override("font_color", TEXT_WHITE)
-	lbl.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.42))
-	lbl.add_theme_constant_override("shadow_offset_y", 1)
+	lbl.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.45))
+	lbl.add_theme_constant_override("shadow_offset_y", 2)
 	lbl.add_theme_constant_override("outline_size", 0)
 	var f: Font = get_numeric_font(700)
 	if f != null:

@@ -39,6 +39,10 @@ jobs:
       - name: Run Phase 4 — Real-Time Graphics, MaterialLibrary & Quality Profile Tests
         run: godot --headless --path . --script res://tests/test_graphics_materials.gd
 
+      - name: Run Phase 4B — Materials Physics & 24+3 Level Stability Tests
+        run: godot --headless --path . --script res://tests/test_materials_levels.gd
+
       - name: Run Phase 5 — Memory Stability & Soak Stress Test
         run: godot --headless --path . --script res://tests/test_soak.gd
+
 

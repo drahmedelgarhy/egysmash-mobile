@@ -33,6 +33,8 @@ func _run_all() -> void:
 		root.add_child(gs)
 	else:
 		gs.set("language", "ar")
+		gs.set("current_level", 1)
+		gs.set("highest_unlocked_level", 1)
 		gs.set("gold", 2500)
 		gs.set("gems", 45)
 		gs.set("hearts", 5)
@@ -74,10 +76,31 @@ func _run_all() -> void:
 		"meta_catalog.json loads cleanly (6 balls, 4 skins, 5 missions, 8 wheel wedges, 6 season tiers, offline board)"
 	)
 
-	# 2. Verify Splash skip & exact 5 bottom-nav buttons with Arabic labels
+	# 2a. Verify Splash uses egy_loading_mascot.jpg + logo_egysmash_3d.png + timer >= 2.5s BEFORE skip_splash()
+	var splash_bg_art: TextureRect = shell.get("_splash_bg_art") as TextureRect
+	var splash_logo: TextureRect = shell.get("_splash_logo") as TextureRect
+	var splash_timer: Timer = shell.get("_splash_timer") as Timer
+	var splash_loading_lbl: Label = shell.get("_lbl_splash_loading") as Label
+	var splash_bg_path: String = splash_bg_art.texture.resource_path if (splash_bg_art != null and splash_bg_art.texture != null) else ""
+	var splash_logo_path: String = splash_logo.texture.resource_path if (splash_logo != null and splash_logo.texture != null) else ""
+	var splash_wait: float = splash_timer.wait_time if splash_timer != null else 0.0
+	var proc_header: Node = shell.find_child("SplashHeaderBanner", true, false)
+	_assert(
+		bool(shell.get_shell_snapshot().get("splash_visible", false))
+		and splash_bg_path.ends_with("egy_loading_mascot.jpg")
+		and splash_logo_path.ends_with("logo_egysmash_3d.png")
+		and proc_header == null
+		and splash_wait >= 2.5
+		and splash_loading_lbl != null
+		and splash_loading_lbl.text == "جارٍ التحميل...",
+		"Splash uses egy_loading_mascot.jpg + logo_egysmash_3d.png (no procedural header) + timer >= 2.5s (%.2fs) + Arabic loading text" % splash_wait
+	)
+
+	# 2b. Verify Splash skip & exact 5 bottom-nav buttons with Arabic labels + LTR screen ordering
 	shell.skip_splash()
 	var snap: Dictionary = shell.get_shell_snapshot()
 	var nav_labels: Dictionary = snap.get("nav_labels", {}) as Dictionary
+	var nav_hbox: HBoxContainer = shell.find_child("BottomNavButtons", true, false) as HBoxContainer
 	_assert(
 		not bool(snap.get("splash_visible", true))
 		and nav_labels.size() == 5
@@ -85,8 +108,14 @@ func _run_all() -> void:
 		and str(nav_labels.get("nav_tournaments", "")) == "البطولات"
 		and str(nav_labels.get("nav_home", "")) == "الرئيسية"
 		and str(nav_labels.get("nav_kingdom", "")) == "مملكتي"
-		and str(nav_labels.get("nav_collection", "")) == "مجموعتي",
-		"AppShell builds exact 5 bottom-nav buttons with Arabic labels (المكافآت, البطولات, الرئيسية, مملكتي, مجموعتي)"
+		and str(nav_labels.get("nav_collection", "")) == "مجموعتي"
+		and nav_hbox != null
+		and nav_hbox.layout_direction == Control.LAYOUT_DIRECTION_LTR
+		and nav_hbox.get_child_count() == 5
+		and nav_hbox.get_child(0).name == "nav_rewards"
+		and nav_hbox.get_child(2).name == "nav_home"
+		and nav_hbox.get_child(4).name == "nav_collection",
+		"AppShell builds exact 5 bottom-nav buttons in LTR screen order with Arabic labels (المكافآت, البطولات, الرئيسية, مملكتي, مجموعتي)"
 	)
 
 	# 3. Verify Cannon Power upgrade deducts Gold & increases GameState.get_launch_speed()
@@ -154,11 +183,14 @@ func _run_all() -> void:
 		"AppShell switches cleanly across all tabs including Kingdom and Home"
 	)
 
-	# 8. Verify switching AR <-> EN updates button labels cleanly
+	# 8. Verify switching AR <-> EN updates button labels & Play CTA ('الدور 1' <-> 'Level 1') cleanly
 	shell.set_language("en")
 	var en_labels: Dictionary = shell.get_shell_snapshot().get("nav_labels", {}) as Dictionary
+	var lbl_play: Label = shell.get("_lbl_play_text") as Label
+	var play_en: String = lbl_play.text if lbl_play != null else ""
 	shell.set_language("ar")
 	var ar_labels: Dictionary = shell.get_shell_snapshot().get("nav_labels", {}) as Dictionary
+	var play_ar: String = lbl_play.text if lbl_play != null else ""
 	_assert(
 		str(en_labels.get("nav_rewards", "")) == "Rewards"
 		and str(en_labels.get("nav_tournaments", "")) == "Tournaments"
@@ -167,8 +199,10 @@ func _run_all() -> void:
 		and str(en_labels.get("nav_collection", "")) == "Collection"
 		and str(ar_labels.get("nav_rewards", "")) == "المكافآت"
 		and str(ar_labels.get("nav_home", "")) == "الرئيسية"
-		and str(ar_labels.get("nav_collection", "")) == "مجموعتي",
-		"Switching AR <-> EN updates all 5 bottom-nav button labels cleanly"
+		and str(ar_labels.get("nav_collection", "")) == "مجموعتي"
+		and play_ar == "الدور 1"
+		and play_en == "Level 1",
+		"Switching AR <-> EN updates all 5 nav labels and Play CTA ('%s' <-> '%s') cleanly" % [play_ar, play_en]
 	)
 
 	# 9. Zero-idle-motion test on Home lobby (60 ticks of _process)
@@ -176,33 +210,61 @@ func _run_all() -> void:
 	await process_frame
 	var btn_play: Button = shell.get("_btn_play") as Button
 	var home_bg: TextureRect = shell.get("_home_bg_art") as TextureRect
-	var home_logo: TextureRect = shell.get("_view_home_logo") as TextureRect
-	var logo_top_before: float = home_logo.offset_top if home_logo != null else -999.0
 	for _t: int in range(60):
 		shell._process(0.05)
 	_assert(
 		btn_play != null and btn_play.scale == Vector2.ONE
-		and home_bg != null and home_bg.scale == Vector2.ONE
-		and home_logo != null and is_equal_approx(home_logo.offset_top, logo_top_before),
-		"Zero-idle-motion holds on Home over 60 ticks (btn_play.scale=%s, bg.scale=%s, logo_top=%.1f)" % [
+		and home_bg != null and home_bg.scale == Vector2.ONE,
+		"Zero-idle-motion holds on Home over 60 ticks (btn_play.scale=%s, bg.scale=%s)" % [
 			str(btn_play.scale if btn_play != null else Vector2.ZERO),
 			str(home_bg.scale if home_bg != null else Vector2.ZERO),
-			home_logo.offset_top if home_logo != null else -1.0,
 		]
 	)
 
-	# 10. Compact logo bounds test (width <= 280, height <= 130)
-	var logo_w: float = (home_logo.offset_right - home_logo.offset_left) if home_logo != null else 999.0
-	var logo_h: float = (home_logo.offset_bottom - home_logo.offset_top) if home_logo != null else 999.0
+	# 10. Home Lobby v2.0 Visual Parity Structure Check:
+	#     - NO logo over the sky bunting
+	#     - NO top-bar purple EN button
+	#     - NO dark navy XP status card
+	#     - Exactly 7 side jewel icon buttons (3 left + 4 right)
+	#     - Top avatar uses egy_avatar.jpg
+	var home_logo: TextureRect = shell.get("_view_home_logo") as TextureRect
+	var top_lang_btn: Button = shell.get("_btn_lang") as Button
+	var home_badges: Array = shell.get("_home_badges") as Array
+	var left_badges_box: Node = shell.find_child("HomeLeftBadges", true, false)
+	var right_badges_box: Node = shell.find_child("HomeRightBadges", true, false)
+	var avatar_tex: TextureRect = shell.get("_avatar_tex") as TextureRect
+	var avatar_path: String = avatar_tex.texture.resource_path if (avatar_tex != null and avatar_tex.texture != null) else ""
 	_assert(
-		home_logo != null
-		and logo_w <= 280.0 and logo_h <= 130.0
-		and home_logo.size.x <= 280.0 and home_logo.size.y <= 130.0,
-		"Compact Home logo stays within bounds (offset=%.0fx%.0f, size=%.0fx%.0f)" % [
-			logo_w, logo_h,
-			home_logo.size.x if home_logo != null else 0.0,
-			home_logo.size.y if home_logo != null else 0.0,
-		]
+		home_logo == null
+		and shell.find_child("OfficialLogo", true, false) == null
+		and top_lang_btn == null
+		and shell.find_child("BtnLangToggle", true, false) == null
+		and shell.find_child("HomeFrostedStatsPill", true, false) == null
+		and home_badges.size() == 7
+		and left_badges_box != null and left_badges_box.get_child_count() == 3
+		and right_badges_box != null and right_badges_box.get_child_count() == 4
+		and avatar_path.ends_with("egy_avatar.jpg")
+		and shell.get_nav_button("nav_home") != null,
+		"Home v2.0 parity: no bunting logo, no top EN button, no XP bar, 7 side jewel icons (3L+4R), egy_avatar.jpg active"
+	)
+
+	# 10b. Settings Modal functional check (Sound, Language AR/EN, Quality, Reduce Motion, Close)
+	shell._open_settings_modal()
+	var settings_modal: PanelContainer = shell.get("_settings_modal") as PanelContainer
+	var opened_ok: bool = settings_modal != null and settings_modal.visible
+	var btn_lang_en: Button = shell.get("_btn_modal_lang_en") as Button
+	if btn_lang_en != null:
+		btn_lang_en.pressed.emit()
+	var switched_en: bool = str(gs.get("language")) == "en"
+	var btn_lang_ar: Button = shell.get("_btn_modal_lang_ar") as Button
+	if btn_lang_ar != null:
+		btn_lang_ar.pressed.emit()
+	var switched_ar: bool = str(gs.get("language")) == "ar"
+	shell._close_modals()
+	var closed_ok: bool = settings_modal != null and not settings_modal.visible
+	_assert(
+		opened_ok and switched_en and switched_ar and closed_ok,
+		"Settings modal opens cleanly, switches AR <-> EN live, and closes cleanly"
 	)
 
 	# 11. Quality Profile & Reduce Motion persistence + v2 migration test (isolated fresh GameState instances)
@@ -249,17 +311,59 @@ func _run_all() -> void:
 	_assert(persist_ok and mig_ok,
 		"Quality Profile & Reduce Motion persist across save dict without altering progression, and v2 saves migrate cleanly to balanced/false")
 
-	# 12. Bilingual Font Switch test (Cairo AR vs Nunito Sans EN)
+	# 12. Bilingual Font Switch test (Baloo Bhaijaan 2 AR vs Fredoka EN/numerals)
 	const UiThemeScript := preload("res://scripts/ui/ui_theme.gd")
 	var font_ar: Font = UiThemeScript.get_font("ar", 700)
 	var font_en: Font = UiThemeScript.get_font("en", 700)
 	var base_ar: Font = (font_ar as FontVariation).base_font if font_ar is FontVariation else font_ar
 	var base_en: Font = (font_en as FontVariation).base_font if font_en is FontVariation else font_en
+	var ar_path: String = base_ar.resource_path if base_ar != null else ""
+	var en_path: String = base_en.resource_path if base_en != null else ""
 	_assert(
 		font_ar != null and font_en != null
 		and font_ar != font_en
-		and base_ar != null and base_en != null and base_ar != base_en,
-		"UiTheme.get_font('ar', 700) and get_font('en', 700) return distinct Cairo vs Nunito Sans FontVariations"
+		and base_ar != null and base_en != null and base_ar != base_en
+		and ar_path.ends_with("BalooBhaijaan2.ttf") and en_path.ends_with("Fredoka.ttf")
+		and UiThemeScript._clamp_font_weight(900, "ar") == 800
+		and UiThemeScript._clamp_font_weight(900, "en") == 700
+		and UiThemeScript._clamp_font_weight(400, "ar") == 600,
+		"UiTheme.get_font('ar') = Baloo Bhaijaan 2 (600..800) and get_font('en') = Fredoka (600..700) with snapped weights"
+	)
+
+	# 13. P1-1 & P1-2 Regression: AppShell modals sit on CanvasLayer layer=15 above Kingdom HUD,
+	#     and Kingdom -> Arena -> Exit Home / Exit Kingdom transitions cleanly with zero double-HUD
+	var modal_layer: CanvasLayer = shell.get_node_or_null("AppShellModalLayer") as CanvasLayer
+	var modal_layer_ok: bool = modal_layer != null and modal_layer.layer >= 15 and shell._modal_backdrop.get_parent() == modal_layer
+	shell.open_tab("nav_kingdom")
+	await process_frame
+	var launched_from_kingdom: bool = shell.launch_arena(1)
+	await process_frame
+	shell.exit_arena("nav_home")
+	await process_frame
+	var exited_to_home_ok: bool = (
+		shell.get_active_tab() == "nav_home"
+		and (shell._kingdom_world_node == null or shell._kingdom_world_node.get_parent() == null)
+		and shell._shell_chrome.visible
+	)
+	shell.open_tab("nav_kingdom")
+	await process_frame
+	shell.launch_arena(1)
+	await process_frame
+	var active_arena_node: Node = shell._active_arena
+	if active_arena_node != null and active_arena_node.has_signal("request_open_kingdom"):
+		active_arena_node.emit_signal("request_open_kingdom")
+	await process_frame
+	var returned_to_kingdom_ok: bool = (
+		shell.get_active_tab() == "nav_kingdom"
+		and shell._kingdom_world_node != null
+		and shell._kingdom_world_node.get_parent() != null
+		and not shell._shell_chrome.visible
+	)
+	shell.open_tab("nav_home")
+	await process_frame
+	_assert(
+		modal_layer_ok and launched_from_kingdom and exited_to_home_ok and returned_to_kingdom_ok,
+		"AppShellModalLayer (layer>=15) & Kingdom<->Arena exit transitions cleanly without double-HUD"
 	)
 
 	# Clean up test save file

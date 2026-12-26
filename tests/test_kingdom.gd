@@ -177,8 +177,20 @@ func _run_all() -> void:
 
 	var cam_pitch0: float = float(snap0.get("camera_pitch", 0.0))
 	var cam_dist0: float = float(snap0.get("camera_dist", 0.0))
-	_assert(cam_pitch0 >= 0.65 and cam_dist0 >= 17.0,
-		"Default explore camera starts elevated Isometric/Bird's-eye (pitch=%.2f >= 0.65, dist=%.2f >= 17.0)" % [cam_pitch0, cam_dist0])
+	var cam_yaw0: float = float(snap0.get("camera_yaw", 0.0))
+	_assert(absf(cam_yaw0 - PI) < 0.01 and cam_pitch0 >= 0.38 and cam_pitch0 <= 0.60 and cam_dist0 >= 15.0,
+		"Default explore camera starts straight-north elevated overview (yaw=%.2f, pitch=%.2f, dist=%.2f)" % [cam_yaw0, cam_pitch0, cam_dist0])
+
+	_assert(int(snap0.get("nav_tab_count", 0)) == 5 and str(snap0.get("active_nav_tab", "")) == "explore",
+		"Kingdom HUD renders 5-tab bottom navigation bar with explore/city tab active (tabs=%d active=%s)" % [
+			int(snap0.get("nav_tab_count", 0)), str(snap0.get("active_nav_tab", ""))
+		])
+
+	var p1: int = int(kw.call("cycle_camera_mode"))
+	var p2: int = int(kw.call("cycle_camera_mode"))
+	var p3: int = int(kw.call("cycle_camera_mode"))
+	_assert(p1 == 2 and p2 == 0 and p3 == 1,
+		"cycle_camera_mode cycles explore camera presets cleanly (1 -> %d -> %d -> %d)" % [p1, p2, p3])
 
 	gs.set("quality_profile", "performance")
 	gs.emit_signal("state_changed")
@@ -192,7 +204,7 @@ func _run_all() -> void:
 	_assert(not sun_perf and not sparkle_perf_vis and sun_bal and sparkle_bal_vis,
 		"KingdomWorld quality profile toggles sun shadows and fountain sparkles cleanly")
 
-	# 7. Inspect mode hides joystick & shows Inspect Card
+	# 7. Inspect mode hides joystick & shows Inspect Card; non-removable palace cannot be demolished
 	var inspected: bool = bool(kw.call("inspect_building", "bld_palace_1"))
 	var snap_ins: Dictionary = kw.call("get_debug_snapshot")
 	_assert(inspected
@@ -200,21 +212,35 @@ func _run_all() -> void:
 		and not bool(snap_ins["joystick_visible"])
 		and bool(snap_ins["inspect_card_visible"]),
 		"Inspect mode activates for bld_palace_1, hides joystick, shows Inspect Card")
+	var demo_palace: Dictionary = kw.call("demolish_inspected_building") as Dictionary
+	_assert(not bool(demo_palace.get("ok", true)) and str(demo_palace.get("reason", "")) == "not_removable",
+		"demolish_inspected_building refuses non-removable Royal Palace (%s)" % str(demo_palace.get("reason", "")))
 	kw.call("exit_inspect")
 	var snap_after_ins: Dictionary = kw.call("get_debug_snapshot")
 	_assert(str(snap_after_ins["mode"]) == "explore" and bool(snap_after_ins["joystick_visible"]),
 		"exit_inspect restores explore mode and virtual joystick")
 
-	# 8. Build mode: enter -> rotate 45 deg -> move to valid spot -> confirm (8->9 buildings, deducts 520 Gold!)
+	# 8. Build mode: enter -> category filter -> rotate 45 deg -> move to valid spot -> confirm (8->9 buildings, deducts 520 Gold!)
 	var gold_before_build: int = int(gs.get("gold"))
 	kw.call("enter_build_mode", "nile_villa")
 	var snap_bld_enter: Dictionary = kw.call("get_debug_snapshot")
 	var gold_during_preview: int = int(gs.get("gold"))
 	_assert(str(snap_bld_enter["mode"]) == "build"
+		and str(snap_bld_enter.get("active_nav_tab", "")) == "build"
 		and bool(snap_bld_enter["build_bar_visible"])
 		and not bool(snap_bld_enter["joystick_visible"])
 		and gold_during_preview == gold_before_build,
-		"Build mode opens bar, hides joystick, and does NOT charge Gold before confirm")
+		"Build mode opens bar, activates build tab, hides joystick, and does NOT charge Gold before confirm")
+
+	kw.call("set_build_category", "roads")
+	var snap_cat_roads: Dictionary = kw.call("get_debug_snapshot")
+	kw.call("set_build_category", "all")
+	kw.call("enter_build_mode", "nile_villa")
+	var snap_cat_all: Dictionary = kw.call("get_debug_snapshot")
+	_assert(str(snap_cat_roads.get("build_category", "")) == "roads"
+		and str(snap_cat_all.get("build_category", "")) == "all"
+		and str(snap_cat_all.get("build_type", "")) == "nile_villa",
+		"set_build_category filters roads & restores all catalog cleanly")
 
 	kw.call("rotate_build_preview", PI / 4.0)
 	kw.call("move_build_preview", 4.0, 10.5)
@@ -223,9 +249,11 @@ func _run_all() -> void:
 		"Build preview rotates 45 deg (%.3f rad) and validates green at (4.0, 10.5)" % float(snap_rot["build_rot"]))
 
 	var confirm_res: Dictionary = kw.call("confirm_build_preview")
+	var placed_id: String = str(confirm_res.get("building_id", ""))
 	var snap_after_build: Dictionary = kw.call("get_debug_snapshot")
 	var gold_after_build: int = int(gs.get("gold"))
 	_assert(bool(confirm_res.get("ok", false))
+		and not placed_id.is_empty()
 		and int(snap_after_build["building_count"]) == 9
 		and gold_after_build == gold_before_build - 520,
 		"Confirm build increases buildings 8->9 and deducts exactly 520 Gold (%d -> %d)" % [gold_before_build, gold_after_build])
@@ -252,6 +280,13 @@ func _run_all() -> void:
 	var snap_reload: Dictionary = kw2.call("get_debug_snapshot")
 	_assert(int(snap_reload["building_count"]) == 9,
 		"Reloaded KingdomWorld persists 9 buildings via GameState (got=%d)" % int(snap_reload["building_count"]))
+
+	# 11. Demolish newly built removable villa on reloaded world (9 -> 8)
+	var ins_new: bool = bool(kw2.call("inspect_building", placed_id))
+	var demo_new: Dictionary = kw2.call("demolish_inspected_building") as Dictionary
+	var snap_after_demo: Dictionary = kw2.call("get_debug_snapshot")
+	_assert(ins_new and bool(demo_new.get("ok", false)) and int(snap_after_demo["building_count"]) == 8,
+		"Demolishing newly placed removable villa succeeds and restores count 9->8 (got=%d)" % int(snap_after_demo["building_count"]))
 
 	# Clean up test save so repo/user state remains tidy if desired (reset to default 8)
 	gs.set("gold", start_gold)

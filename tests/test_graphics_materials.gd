@@ -89,6 +89,27 @@ func _run_all() -> void:
 		"Scalar roughness differentiates Sandstone(%.2f) > Wood(%.2f) > Gold(%.2f) > Glass(%.2f)" % [
 			m_sand.roughness, m_wood.roughness, m_cannon_gold.roughness, m_glass.roughness
 		])
+	var m_jar_core: StandardMaterial3D = mat_lib.call("get_piece_material", "jamJar", "Jar_Core", "pink", "w1") as StandardMaterial3D
+	var m_rubber: StandardMaterial3D = mat_lib.call("get_piece_material", "rubberBlock", "", "pink", "w1") as StandardMaterial3D
+	mat_lib.call("apply_quality_profile", "quality")
+	var jar_ok: bool = (
+		m_jar_core != null
+		and m_jar_core.transparency == BaseMaterial3D.TRANSPARENCY_DISABLED
+		and m_jar_core.albedo_texture != null
+		and m_glass.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA
+		and m_glass.albedo_color.a <= 0.14
+		and m_glass.clearcoat_enabled
+	)
+	mat_lib.call("apply_quality_profile", "performance")
+	var calib_ok: bool = (
+		m_wood.roughness >= 0.72 and m_wood.roughness <= 0.82 and m_wood.metallic_specular <= 0.32
+		and m_sand.roughness >= 0.85 and m_sand.metallic == 0.0
+		and m_rubber != null and m_rubber.roughness >= 0.50
+	)
+	_assert(jar_ok and calib_ok,
+		"PBR parity: Wood(%.2f low-spec), Sandstone(%.2f matte), Rubber(%.2f), and Vivid Opaque Candy Core inside Glossy Clearcoat Glass" % [
+			m_wood.roughness, m_sand.roughness, m_rubber.roughness if m_rubber != null else -1.0
+		])
 	mat_lib.call("apply_quality_profile", "balanced")
 
 	# 3. Verify Water Caustics ShaderMaterial & Contact AO Mesh factory

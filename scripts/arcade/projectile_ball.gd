@@ -29,7 +29,9 @@ static var _ball_mesh_cache: Dictionary = {} # "ball_id|special_mode|radius|colo
 static var _ring_mesh_cache: Dictionary = {} # "special_mode|radius" -> TorusMesh
 static var _phys_mat_cache: Dictionary = {} # special_mode -> PhysicsMaterial
 
-var ball_radius: float = 0.215
+const BASE_BALL_RADIUS := 0.145
+
+var ball_radius: float = BASE_BALL_RADIUS
 var ball_id: String = "royal_blue"
 var special_mode: String = ""
 var impact_damage: int = 1
@@ -185,10 +187,10 @@ static func _get_ring_mesh(p_special: String, p_radius: float) -> TorusMesh:
 
 
 func setup(
-	radius: float,
-	p_mass: float,
-	damage: int,
-	color: Color,
+	radius: float = BASE_BALL_RADIUS,
+	p_mass: float = 2.65,
+	damage: int = 1,
+	color: Color = Color(0.14, 0.54, 0.98),
 	p_ball_id: String = "royal_blue",
 	p_special: String = ""
 ) -> void:
@@ -197,33 +199,37 @@ func setup(
 	impact_damage = maxi(1, damage)
 
 	if special_mode == "mega":
-		ball_radius = radius * 1.45
+		ball_radius = maxf(0.24, radius * 1.65)
 		mass = p_mass * 2.45
 		impact_damage = maxi(2, impact_damage * 2)
-		gravity_scale = 19.0 / 18.5
+		gravity_scale = 1.0
 		max_lifetime = 3.2
 	elif special_mode == "rocket":
-		ball_radius = radius * 0.92
-		mass = p_mass * 1.35
+		ball_radius = maxf(0.160, radius * 1.12)
+		mass = p_mass * 1.25
 		impact_damage = maxi(2, impact_damage)
 		gravity_scale = 0.14
 		max_lifetime = 2.6
 	elif special_mode == "bomb":
-		ball_radius = radius * 1.18
-		mass = p_mass * 1.25
+		ball_radius = maxf(0.175, radius * 1.25)
+		mass = p_mass * 1.30
 		impact_damage = maxi(2, impact_damage)
-		gravity_scale = 19.0 / 18.5
+		gravity_scale = 1.0
 		max_lifetime = 3.2
 	else:
 		ball_radius = radius
 		mass = p_mass
-		gravity_scale = 19.0 / 18.5
+		gravity_scale = 1.0
 		max_lifetime = 3.2
 
 	continuous_cd = true # Native Jolt swept CCD (zero tunneling!)
 	contact_monitor = true
 	max_contacts_reported = 8
+	# Exact zero linear drag (DAMP_MODE_REPLACE ignores project default_linear_damp)
+	# so Jolt flight matches solve_arcade_velocity discrete semi-implicit Euler!
+	linear_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
 	linear_damp = 0.0
+	angular_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
 	angular_damp = 0.05
 	collision_layer = 4
 	collision_mask = 1 | 2 | 4 | 8

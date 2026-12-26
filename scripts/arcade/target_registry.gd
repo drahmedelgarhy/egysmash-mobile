@@ -98,5 +98,10 @@ func claim_defeat(balls_left: int, active_projectiles: int) -> bool:
 	return true
 
 
+func reopen_after_rescue() -> void:
+	if _outcome == "lost":
+		_outcome = ""
+
+
 func get_outcome() -> String:
 	return _outcome

@@ -71,9 +71,9 @@ var _col_ring_start: Color = Color(1.0, 0.72, 0.22, 0.92)
 var _col_ring_end: Color = Color(1.0, 0.42, 0.10, 0.0)
 var _col_spark_end: Color = Color(1.0, 0.38, 0.05, 0.0)
 var _col_dust_end: Color = Color(0.78, 0.72, 0.62, 0.0)
-var _col_smoke_dark: Color = Color(0.28, 0.22, 0.18, 0.85)
-var _col_smoke_warm: Color = Color(0.68, 0.30, 0.10, 0.85)
-var _col_smoke_end: Color = Color(0.16, 0.14, 0.14, 0.0)
+var _col_smoke_dark: Color = Color(0.64, 0.58, 0.52, 0.60)
+var _col_smoke_warm: Color = Color(0.92, 0.56, 0.24, 0.72)
+var _col_smoke_end: Color = Color(0.84, 0.80, 0.76, 0.0)
 
 
 func _ready() -> void:

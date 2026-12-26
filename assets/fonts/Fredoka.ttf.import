@@ -2,13 +2,13 @@
 
 importer="font_data_dynamic"
 type="FontFile"
-uid="uid://ccw3wqek4xqa0"
-path="res://.godot/imported/Cairo.ttf-9e333f321df21d437d68c586da8fa41f.fontdata"
+uid="uid://b0jeew4s70gxe"
+path="res://.godot/imported/Fredoka.ttf-38db4f924b441151c6642ef65fe93e1f.fontdata"
 
 [deps]
 
-source_file="res://assets/fonts/Cairo.ttf"
-dest_files=["res://.godot/imported/Cairo.ttf-9e333f321df21d437d68c586da8fa41f.fontdata"]
+source_file="res://assets/fonts/Fredoka.ttf"
+dest_files=["res://.godot/imported/Fredoka.ttf-38db4f924b441151c6642ef65fe93e1f.fontdata"]
 
 [params]
 

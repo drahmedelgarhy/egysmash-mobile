@@ -107,19 +107,19 @@ func get_default_city() -> Dictionary:
 
 func get_buildable_types() -> Array[String]:
 	var order: Array[String] = [
+		"sandstone_road",
+		"royal_carpet_road",
 		"nile_villa",
-		"market_stall",
 		"grand_bazaar",
+		"market_stall",
 		"festival_pavilion",
-		"royal_manor",
 		"lotus_garden",
 		"palm_oasis",
 		"sandstone_arch",
+		"royal_manor",
 		"golden_obelisk",
 		"crystal_fountain",
 		"sphinx_monument",
-		"sandstone_road",
-		"royal_carpet_road",
 	]
 	var result: Array[String] = []
 	for tid: String in order:
@@ -134,6 +134,18 @@ func get_buildable_types() -> Array[String]:
 		if bool(extra_spec.get("buildable", false)):
 			result.append(key_str)
 	return result
+
+
+func get_buildable_types_by_category(category: String = "all") -> Array[String]:
+	var all_types: Array[String] = get_buildable_types()
+	if category.is_empty() or category == "all":
+		return all_types
+	var out: Array[String] = []
+	for tid: String in all_types:
+		var spec: Dictionary = get_spec(tid)
+		if str(spec.get("category", "")) == category:
+			out.append(tid)
+	return out
 
 
 func get_footprint(type_id: String) -> Vector2:

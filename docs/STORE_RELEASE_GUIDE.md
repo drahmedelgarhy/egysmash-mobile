@@ -107,24 +107,37 @@
 ## 4. Apple App Store (iOS / Xcode / TestFlight) | متجر أبل App Store
 
 ### English
-- **Preset:** `iOS (App Store)` | Bundle ID: `com.egysmash.game`
-- **macOS / Xcode Workflow:**
-  1. Run the GitHub Actions workflow **Mobile Store Builds -> Run workflow (`export_ios_xcode: true`)** on `macos-latest`, or export locally on macOS:
+- **Preset:** `iOS (App Store)` | Bundle ID: `com.egysmash.game` (override with the `IOS_BUNDLE_ID` secret)
+- **Recommended — automated TestFlight (no Mac needed):** workflow [`.github/workflows/ios-testflight.yml`](../.github/workflows/ios-testflight.yml)
+  1. One-time setup (≈3 min, full Arabic guide: [`docs/TESTFLIGHT_SETUP.md`](TESTFLIGHT_SETUP.md)): create an App Store Connect API key (**Admin** role — required for cloud-managed distribution signing), register the Bundle ID + create the app record, then add these repository secrets:
+     `APP_STORE_CONNECT_API_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`, `APP_STORE_CONNECT_API_KEY_P8_BASE64`, `APPLE_TEAM_ID`, `IOS_BUNDLE_ID` (optional).
+  2. Run **Actions → iOS TestFlight (App Store Connect) → Run workflow**, or push a tag:
+     ```bash
+     git tag ios-v2.0.0 && git push origin ios-v2.0.0   # CFBundleShortVersionString = 2.0.0
+     ```
+     `CFBundleVersion` = `github.run_number` (+ optional repo variable `IOS_BUILD_NUMBER_OFFSET`).
+  3. The job (macOS 26 / Xcode 26 — iOS 26 SDK is mandatory for uploads since 2026‑04‑28) exports the Godot project, archives with automatic signing via the API key (`-allowProvisioningUpdates -authenticationKey*`), exports an `.ipa` (`method=app-store-connect`) and uploads it with `xcrun altool`. Install via the **TestFlight** app after processing (5–30 min).
+  4. Without secrets the job stays green: it prints a `::notice::`, runs an unsigned compile check and uploads the unsigned Xcode project artifact.
+- **Manual fallback (Xcode on a Mac):**
+  1. Set **Team ID** in **Project → Export → iOS (App Store)** (Godot refuses to export with an empty `application/app_store_team_id`), then:
      ```bash
      godot --headless --path . --export-release "iOS (App Store)" builds/ios/egysmash.xcodeproj
      ```
-  2. Open `builds/ios/egysmash.xcodeproj` in **Xcode** on macOS.
-  3. Under **Signing & Capabilities**:
-     - Select your **Apple Developer Team**
-     - Confirm Bundle Identifier is `com.egysmash.game`
-     - Add **In-App Purchase** capability when StoreKit 2 (`InAppStore`) is enabled.
-  4. Verify **Supported Device Orientations** = `Portrait` and Metal (`Mobile` renderer) on a physical iPhone/iPad.
-  5. **Product -> Archive -> Distribute App -> App Store Connect** to upload to **TestFlight** and submit for App Review.
+     (or download the `egysmash-ios-xcode-project-*` artifact from the workflow).
+  2. Open `builds/ios/egysmash.xcodeproj` in **Xcode** → **Signing & Capabilities**: select your **Team**, keep *Automatically manage signing*, confirm Bundle ID `com.egysmash.game`; add **In-App Purchase** when StoreKit 2 (`InAppStore`) is enabled.
+  3. Verify **Portrait** orientation and Metal (`Mobile` renderer) on a physical iPhone/iPad.
+  4. **Product → Archive → Distribute App → App Store Connect** → TestFlight / App Review.
+- `ITSAppUsesNonExemptEncryption=false` is already written to `Info.plist` by Godot 4.8 (no export-compliance prompt).
 
 ### العربية
-- **الإعداد:** `iOS (App Store)` | معرف الحزمة (Bundle ID): `com.egysmash.game`
-- **خطوات الرفع عبر Xcode و TestFlight:**
-  1. شغّل GitHub Action (`Mobile Store Builds`) مع تفعيل خيار `export_ios_xcode` أو قم بالتصدير محلياً على جهاز Mac لإنتاج مشروع `builds/ios/egysmash.xcodeproj`.
-  2. افتح المشروع في **Xcode** واختر حساب المطور (**Apple Developer Team**) وتأكد من تطابق `com.egysmash.game` والوضع الرأسي (**Portrait**).
+- **الإعداد:** `iOS (App Store)` | معرف الحزمة (Bundle ID): `com.egysmash.game` (يمكن تغييره بالسر `IOS_BUNDLE_ID`)
+- **الطريقة الموصى بها — رفع تلقائي على TestFlight (بدون جهاز Mac):** عبر [`.github/workflows/ios-testflight.yml`](../.github/workflows/ios-testflight.yml)
+  1. إعداد لمرة واحدة (حوالي 3 دقائق — الدليل الكامل: [`docs/TESTFLIGHT_SETUP.md`](TESTFLIGHT_SETUP.md)): إنشاء مفتاح App Store Connect API بصلاحية **Admin**، تسجيل الـ Bundle ID وإنشاء التطبيق في App Store Connect، ثم إضافة الأسرار الخمسة في GitHub.
+  2. تشغيل الـ Workflow من تبويب **Actions** أو بعمل tag باسم `ios-v2.0.0`.
+  3. بعد انتهاء المعالجة (5–30 دقيقة) ثبّت النسخة من تطبيق **TestFlight** على الآيفون.
+  4. بدون الأسرار: الـ Workflow لا يفشل، ويرفع مشروع Xcode غير موقّع كـ Artifact.
+- **الطريقة اليدوية (Xcode على Mac):**
+  1. ضع **Team ID** في إعداد التصدير (Godot يرفض التصدير لو الحقل فاضي) ثم صدّر المشروع `builds/ios/egysmash.xcodeproj` أو نزّله من Artifacts.
+  2. افتح المشروع في **Xcode** واختر حساب المطور (**Team**) وتأكد من `com.egysmash.game` والوضع الرأسي (**Portrait**).
   3. عند تفعيل المشتريات، أضف صلاحية **In-App Purchase** من تبويب **Signing & Capabilities**.
   4. اختر **Product -> Archive** ثم **Distribute App -> App Store Connect** لرفع النسخة إلى **TestFlight** والمراجعة.

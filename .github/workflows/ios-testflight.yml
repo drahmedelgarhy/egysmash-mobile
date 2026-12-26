@@ -1,0 +1,454 @@
+# EGYSMASH — iOS build → sign → TestFlight
+#
+# Exports the Godot "iOS (App Store)" preset to an Xcode project, archives it
+# with Xcode *automatic signing* driven by an App Store Connect API key
+# (no Apple ID / password, no manual certificates or profiles), exports an
+# .ipa and uploads it to TestFlight.
+#
+# Required repository secrets (Settings → Secrets and variables → Actions):
+#   APP_STORE_CONNECT_API_KEY_ID          e.g. 2X9R4HXF34
+#   APP_STORE_CONNECT_ISSUER_ID           e.g. 57246542-96fe-1a63-e053-0824d011072a
+#   APP_STORE_CONNECT_API_KEY_P8_BASE64   base64 of AuthKey_<KEY_ID>.p8
+#   APPLE_TEAM_ID                         10-char Team ID, e.g. A1B2C3D4E5
+# Optional secret (or repository variable of the same name):
+#   IOS_BUNDLE_ID                         defaults to com.egysmash.game (preset value)
+# Optional repository variable:
+#   IOS_BUILD_NUMBER_OFFSET               added to github.run_number for CFBundleVersion
+#
+# If the signing secrets are missing the job still exports the Xcode project,
+# runs an unsigned compile check, uploads the project as an artifact and stays
+# green — signing/upload steps are skipped with a ::notice::.
+#
+# Setup guide (Arabic): docs/TESTFLIGHT_SETUP.md
+
+name: iOS TestFlight (App Store Connect)
+
+on:
+  workflow_dispatch:
+    inputs:
+      marketing_version:
+        description: "CFBundleShortVersionString override (e.g. 2.0.0). Empty = preset value."
+        required: false
+        type: string
+        default: ""
+      upload_to_testflight:
+        description: "Upload the signed .ipa to TestFlight (needs secrets)"
+        required: false
+        type: boolean
+        default: true
+      xcode_version:
+        description: "Optional Xcode to select, e.g. 26.2 (empty = runner default)"
+        required: false
+        type: string
+        default: ""
+  push:
+    tags:
+      - "ios-v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-testflight-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GODOT_VERSION: "4.8-stable"
+  GODOT_TEMPLATE_DIR_NAME: "4.8.stable"
+  GODOT_BIN: /Applications/Godot.app/Contents/MacOS/Godot
+  IOS_PRESET: "iOS (App Store)"
+  DEFAULT_BUNDLE_ID: "com.egysmash.game"
+  XCODE_PROJECT_NAME: "egysmash"
+  EXPORT_DIR: builds/ios
+
+jobs:
+  ios-testflight:
+    name: iOS export → sign → TestFlight (macOS 26)
+    # Apple requires the iOS 26 SDK (Xcode 26+) for every upload since 2026-04-28.
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+      ASC_KEY_P8_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8_BASE64 }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      IOS_BUNDLE_ID_OVERRIDE: ${{ secrets.IOS_BUNDLE_ID || vars.IOS_BUNDLE_ID }}
+      BUILD_NUMBER_OFFSET: ${{ vars.IOS_BUILD_NUMBER_OFFSET || '0' }}
+      INPUT_MARKETING_VERSION: ${{ inputs.marketing_version }}
+      INPUT_XCODE_VERSION: ${{ inputs.xcode_version }}
+      UPLOAD_REQUESTED: ${{ github.event_name != 'workflow_dispatch' || inputs.upload_to_testflight }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve signing config, versions & bundle ID
+        id: cfg
+        run: |
+          set -euo pipefail
+          missing=()
+          [ -n "${ASC_KEY_ID}" ]        || missing+=("APP_STORE_CONNECT_API_KEY_ID")
+          [ -n "${ASC_ISSUER_ID}" ]     || missing+=("APP_STORE_CONNECT_ISSUER_ID")
+          [ -n "${ASC_KEY_P8_BASE64}" ] || missing+=("APP_STORE_CONNECT_API_KEY_P8_BASE64")
+          [ -n "${APPLE_TEAM_ID}" ]     || missing+=("APPLE_TEAM_ID")
+          if [ "${#missing[@]}" -eq 0 ]; then
+            signing=true
+            team_id="${APPLE_TEAM_ID}"
+            if ! [[ "${team_id}" =~ ^[A-Z0-9]{10}$ ]]; then
+              echo "::warning title=APPLE_TEAM_ID::Team ID should be 10 uppercase letters/digits (developer.apple.com/account → Membership details)."
+            fi
+          else
+            signing=false
+            # Godot refuses to export iOS without a Team ID, so use a placeholder
+            # for the unsigned Xcode project (change it in Xcode → Signing & Capabilities).
+            team_id="0000000000"
+            echo "::notice title=iOS signing skipped::Missing secrets: ${missing[*]}. Exporting an UNSIGNED Xcode project artifact only (no .ipa, no TestFlight upload). See docs/TESTFLIGHT_SETUP.md."
+          fi
+
+          bundle_id="${IOS_BUNDLE_ID_OVERRIDE:-${DEFAULT_BUNDLE_ID}}"
+
+          # CFBundleShortVersionString: tag ios-vX.Y.Z > dispatch input > preset value.
+          marketing=""
+          if [[ "${GITHUB_REF}" == refs/tags/ios-v* ]]; then
+            marketing="${GITHUB_REF#refs/tags/ios-v}"
+          elif [ -n "${INPUT_MARKETING_VERSION}" ]; then
+            marketing="${INPUT_MARKETING_VERSION}"
+          fi
+          if [ -n "${marketing}" ] && ! [[ "${marketing}" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+            echo "::error title=Invalid version::'${marketing}' is not a valid CFBundleShortVersionString (use e.g. 2.0.0 / tag ios-v2.0.0)."
+            exit 1
+          fi
+
+          # CFBundleVersion: monotonically increasing per workflow run.
+          build_number=$(( GITHUB_RUN_NUMBER + BUILD_NUMBER_OFFSET ))
+
+          upload=false
+          if [ "${signing}" = "true" ] && [ "${UPLOAD_REQUESTED}" = "true" ]; then
+            upload=true
+          fi
+
+          {
+            echo "signing=${signing}"
+            echo "upload=${upload}"
+            echo "team_id=${team_id}"
+            echo "bundle_id=${bundle_id}"
+            echo "marketing_version=${marketing}"
+            echo "build_number=${build_number}"
+          } >> "$GITHUB_OUTPUT"
+          echo "signing=${signing} upload=${upload} bundle_id=${bundle_id} marketing='${marketing:-<preset>}' build=${build_number}"
+
+      - name: Select Xcode
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_XCODE_VERSION}" ]; then
+            if [ -d "/Applications/Xcode_${INPUT_XCODE_VERSION}.app" ]; then
+              sudo xcode-select -s "/Applications/Xcode_${INPUT_XCODE_VERSION}.app"
+            else
+              echo "::warning::Xcode ${INPUT_XCODE_VERSION} not installed on this runner; using default. Installed:"
+              ls -d /Applications/Xcode*.app || true
+            fi
+          fi
+          xcode-select -p
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos || true
+
+      - name: Cache Godot export templates
+        id: tpl-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Application Support/Godot/export_templates/${{ env.GODOT_TEMPLATE_DIR_NAME }}
+          key: godot-export-templates-${{ env.GODOT_VERSION }}-macos
+
+      - name: Install Godot 4.8-stable (macOS) & export templates
+        env:
+          TEMPLATES_CACHED: ${{ steps.tpl-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          curl -fsSL -o godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_macos.universal.zip"
+          unzip -q godot.zip
+          rm -rf /Applications/Godot.app
+          mv Godot.app /Applications/Godot.app
+          rm -f godot.zip
+          "${GODOT_BIN}" --version
+
+          TPL_DIR="$HOME/Library/Application Support/Godot/export_templates/${GODOT_TEMPLATE_DIR_NAME}"
+          if [ "${TEMPLATES_CACHED}" = "true" ] && [ -f "${TPL_DIR}/ios.zip" ]; then
+            echo "Export templates restored from cache."
+          else
+            mkdir -p "${TPL_DIR}" /tmp/tpl
+            curl -fsSL -o /tmp/tpl/templates.tpz "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+            unzip -q /tmp/tpl/templates.tpz -d /tmp/tpl/out
+            if [ -d /tmp/tpl/out/templates ]; then
+              mv /tmp/tpl/out/templates/* "${TPL_DIR}/"
+            else
+              mv /tmp/tpl/out/* "${TPL_DIR}/"
+            fi
+            rm -rf /tmp/tpl
+          fi
+          ls -lh "${TPL_DIR}/ios.zip"
+
+      - name: Inject Team ID, bundle ID & versions into the iOS preset (CI only)
+        env:
+          TEAM_ID: ${{ steps.cfg.outputs.team_id }}
+          BUNDLE_ID: ${{ steps.cfg.outputs.bundle_id }}
+          MARKETING_VERSION: ${{ steps.cfg.outputs.marketing_version }}
+          BUILD_NUMBER: ${{ steps.cfg.outputs.build_number }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re, sys
+
+          path = "export_presets.cfg"
+          preset_name = os.environ["IOS_PRESET"]
+          text = open(path, encoding="utf-8").read()
+
+          # Locate "[preset.N]" whose name matches, then edit "[preset.N.options]".
+          idx = None
+          for m in re.finditer(r'^\[preset\.(\d+)\]\s*$', text, re.M):
+              body = text[m.end():].split("\n[", 1)[0]
+              if re.search(r'^name="%s"\s*$' % re.escape(preset_name), body, re.M):
+                  idx = m.group(1)
+                  break
+          if idx is None:
+              sys.exit(f"::error::Preset '{preset_name}' not found in {path}")
+
+          header = f"[preset.{idx}.options]"
+          start = text.index(header) + len(header)
+          nxt = text.find("\n[", start)
+          end = len(text) if nxt == -1 else nxt
+          section = text[start:end]
+
+          def set_opt(sec, key, value):
+              line = f'{key}="{value}"'
+              pat = re.compile(r'^' + re.escape(key) + r'=.*$', re.M)
+              if pat.search(sec):
+                  return pat.sub(lambda _m: line, sec, count=1)
+              return sec.rstrip("\n") + "\n" + line + "\n"
+
+          section = set_opt(section, "application/app_store_team_id", os.environ["TEAM_ID"])
+          section = set_opt(section, "application/bundle_identifier", os.environ["BUNDLE_ID"])
+          section = set_opt(section, "application/version", os.environ["BUILD_NUMBER"])
+          if os.environ.get("MARKETING_VERSION"):
+              section = set_opt(section, "application/short_version", os.environ["MARKETING_VERSION"])
+
+          open(path, "w", encoding="utf-8").write(text[:start] + section + text[end:])
+          print(f"Patched [preset.{idx}.options]:")
+          for k in ("app_store_team_id", "bundle_identifier", "short_version", "version"):
+              m = re.search(r'^application/' + k + r'=.*$', section, re.M)
+              print("  ", m.group(0) if m else f"application/{k} (unset)")
+          PY
+
+      - name: Import Godot project resources (headless)
+        run: |
+          "${GODOT_BIN}" --headless --path . --import || "${GODOT_BIN}" --headless --path . --import
+
+      - name: Export iOS Xcode project (Godot)
+        run: |
+          set -euo pipefail
+          rm -rf "${EXPORT_DIR}"
+          mkdir -p "${EXPORT_DIR}"
+          "${GODOT_BIN}" --headless --path . --export-release "${IOS_PRESET}" "${EXPORT_DIR}/${XCODE_PROJECT_NAME}.xcodeproj"
+          test -f "${EXPORT_DIR}/${XCODE_PROJECT_NAME}.xcodeproj/project.pbxproj" || { echo "::error::Godot did not produce an Xcode project"; exit 1; }
+          grep -E 'DEVELOPMENT_TEAM|PRODUCT_BUNDLE_IDENTIFIER|MARKETING_VERSION|CURRENT_PROJECT_VERSION|CODE_SIGN_STYLE' \
+            "${EXPORT_DIR}/${XCODE_PROJECT_NAME}.xcodeproj/project.pbxproj" | sort -u
+          plist="${EXPORT_DIR}/${XCODE_PROJECT_NAME}/${XCODE_PROJECT_NAME}-Info.plist"
+          if ! /usr/libexec/PlistBuddy -c "Print :ITSAppUsesNonExemptEncryption" "${plist}" >/dev/null 2>&1; then
+            echo "::notice::Injecting ITSAppUsesNonExemptEncryption=false into Info.plist to prevent TestFlight export compliance stall."
+            /usr/libexec/PlistBuddy -c "Add :ITSAppUsesNonExemptEncryption bool false" "${plist}"
+          fi
+          /usr/libexec/PlistBuddy -c "Print :ITSAppUsesNonExemptEncryption" "${plist}"
+
+      - name: Flatten app icons (strip alpha channel for App Store)
+        run: |
+          set -euo pipefail
+          # Godot fills transparent pixels but still writes RGBA PNGs; App Store
+          # Connect rejects icons that contain an alpha channel (ITMS-90717).
+          iconset="${EXPORT_DIR}/${XCODE_PROJECT_NAME}/Images.xcassets/AppIcon.appiconset"
+          for png in "${iconset}"/*.png; do
+            [ -f "${png}" ] || continue
+            if sips -g hasAlpha "${png}" | grep -q 'hasAlpha: yes'; then
+              sips -s format jpeg -s formatOptions 100 "${png}" --out "${RUNNER_TEMP}/icon.jpg" >/dev/null
+              sips -s format png "${RUNNER_TEMP}/icon.jpg" --out "${png}" >/dev/null
+            fi
+          done
+          if [ -f "${iconset}/Icon-1024.png" ]; then
+            sips -g pixelWidth -g pixelHeight -g hasAlpha "${iconset}/Icon-1024.png"
+          fi
+
+      - name: Package unsigned Xcode project
+        run: |
+          set -euo pipefail
+          mkdir -p builds/artifacts
+          ditto -c -k --sequesterRsrc --keepParent "${EXPORT_DIR}" "builds/artifacts/egysmash-ios-xcode-project.zip"
+          ls -lh builds/artifacts/
+
+      - name: Upload unsigned Xcode project artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: egysmash-ios-xcode-project-${{ steps.cfg.outputs.build_number }}
+          path: builds/artifacts/egysmash-ios-xcode-project.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Unsigned compile check (no secrets)
+        if: steps.cfg.outputs.signing != 'true'
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project "${EXPORT_DIR}/${XCODE_PROJECT_NAME}.xcodeproj" \
+            -scheme "${XCODE_PROJECT_NAME}" \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath "${RUNNER_TEMP}/dd" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            | tee "${RUNNER_TEMP}/xcodebuild-unsigned.log" | grep -E '(\*\* [A-Z ]+ \*\*|error:)' || true
+          grep -q '\*\* BUILD SUCCEEDED \*\*' "${RUNNER_TEMP}/xcodebuild-unsigned.log" \
+            || { echo "::error::Unsigned Xcode build failed (see xcodebuild log artifact)"; exit 1; }
+          echo "::notice title=iOS unsigned build OK::Xcode project compiles. Add the App Store Connect secrets to sign & upload to TestFlight."
+
+      - name: Install App Store Connect API key
+        id: asc-key
+        if: steps.cfg.outputs.signing == 'true'
+        run: |
+          set -euo pipefail
+          key_dir="$HOME/.appstoreconnect/private_keys"
+          key_path="${key_dir}/AuthKey_${ASC_KEY_ID}.p8"
+          mkdir -p "${key_dir}"
+          chmod 700 "$HOME/.appstoreconnect" "${key_dir}"
+          if printf '%s' "${ASC_KEY_P8_BASE64}" | grep -q 'BEGIN PRIVATE KEY'; then
+            # Raw .p8 contents pasted instead of base64 — accept it.
+            printf '%s\n' "${ASC_KEY_P8_BASE64}" > "${key_path}"
+          else
+            printf '%s' "${ASC_KEY_P8_BASE64}" | tr -d ' \r\n' | base64 --decode > "${key_path}"
+          fi
+          chmod 600 "${key_path}"
+          grep -q 'BEGIN PRIVATE KEY' "${key_path}" \
+            || { echo "::error title=Bad API key::APP_STORE_CONNECT_API_KEY_P8_BASE64 does not decode to a .p8 private key."; exit 1; }
+          echo "key_path=${key_path}" >> "$GITHUB_OUTPUT"
+
+      - name: Archive (automatic signing via App Store Connect API key)
+        if: steps.cfg.outputs.signing == 'true'
+        env:
+          KEY_PATH: ${{ steps.asc-key.outputs.key_path }}
+          TEAM_ID: ${{ steps.cfg.outputs.team_id }}
+        run: |
+          set -euo pipefail
+          # Automatic signing archives with an Apple Development identity; the
+          # export step below re-signs with a cloud-managed Apple Distribution cert.
+          xcodebuild archive \
+            -project "${EXPORT_DIR}/${XCODE_PROJECT_NAME}.xcodeproj" \
+            -scheme "${XCODE_PROJECT_NAME}" \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "${RUNNER_TEMP}/${XCODE_PROJECT_NAME}.xcarchive" \
+            -derivedDataPath "${RUNNER_TEMP}/dd" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "${KEY_PATH}" \
+            -authenticationKeyID "${ASC_KEY_ID}" \
+            -authenticationKeyIssuerID "${ASC_ISSUER_ID}" \
+            DEVELOPMENT_TEAM="${TEAM_ID}" \
+            CODE_SIGN_STYLE=Automatic \
+            CODE_SIGN_IDENTITY="Apple Development" \
+            | tee "${RUNNER_TEMP}/xcodebuild-archive.log" | grep -E '(\*\* [A-Z ]+ \*\*|error:)' || true
+          grep -q '\*\* ARCHIVE SUCCEEDED \*\*' "${RUNNER_TEMP}/xcodebuild-archive.log" \
+            || { echo "::error::xcodebuild archive failed (see xcodebuild log artifact)"; exit 1; }
+
+      - name: Export signed .ipa (app-store-connect)
+        if: steps.cfg.outputs.signing == 'true'
+        env:
+          KEY_PATH: ${{ steps.asc-key.outputs.key_path }}
+          TEAM_ID: ${{ steps.cfg.outputs.team_id }}
+        run: |
+          set -euo pipefail
+          cat > "${RUNNER_TEMP}/ExportOptions.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>export</string>
+            <key>teamID</key><string>${TEAM_ID}</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>uploadSymbols</key><true/>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+            <key>stripSwiftSymbols</key><true/>
+          </dict>
+          </plist>
+          PLIST
+          plutil -lint "${RUNNER_TEMP}/ExportOptions.plist"
+          xcodebuild -exportArchive \
+            -archivePath "${RUNNER_TEMP}/${XCODE_PROJECT_NAME}.xcarchive" \
+            -exportPath "${RUNNER_TEMP}/ipa" \
+            -exportOptionsPlist "${RUNNER_TEMP}/ExportOptions.plist" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "${KEY_PATH}" \
+            -authenticationKeyID "${ASC_KEY_ID}" \
+            -authenticationKeyIssuerID "${ASC_ISSUER_ID}" \
+            | tee "${RUNNER_TEMP}/xcodebuild-export.log" | grep -E '(\*\* [A-Z ]+ \*\*|error:)' || true
+          grep -q '\*\* EXPORT SUCCEEDED \*\*' "${RUNNER_TEMP}/xcodebuild-export.log" \
+            || { echo "::error::xcodebuild -exportArchive failed (see xcodebuild log artifact)"; exit 1; }
+          mkdir -p builds/artifacts
+          ipa="$(find "${RUNNER_TEMP}/ipa" -maxdepth 1 -name '*.ipa' | head -n 1)"
+          cp "${ipa}" "builds/artifacts/egysmash-${{ steps.cfg.outputs.build_number }}.ipa"
+          ls -lh builds/artifacts/*.ipa
+
+      - name: Upload signed .ipa & dSYMs artifact
+        if: steps.cfg.outputs.signing == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: egysmash-ios-ipa-${{ steps.cfg.outputs.build_number }}
+          path: |
+            builds/artifacts/*.ipa
+            ${{ runner.temp }}/egysmash.xcarchive/dSYMs
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload to TestFlight
+        if: steps.cfg.outputs.upload == 'true'
+        env:
+          KEY_PATH: ${{ steps.asc-key.outputs.key_path }}
+          TEAM_ID: ${{ steps.cfg.outputs.team_id }}
+        run: |
+          set -euo pipefail
+          ipa="builds/artifacts/egysmash-${{ steps.cfg.outputs.build_number }}.ipa"
+          # altool finds the key in ~/.appstoreconnect/private_keys/AuthKey_<ID>.p8
+          if xcrun altool --upload-app --type ios --file "${ipa}" \
+               --apiKey "${ASC_KEY_ID}" --apiIssuer "${ASC_ISSUER_ID}" --output-format normal; then
+            echo "Uploaded with altool."
+          else
+            echo "::warning::altool upload failed — retrying via xcodebuild -exportArchive (destination=upload)."
+            /usr/libexec/PlistBuddy -c "Set :destination upload" "${RUNNER_TEMP}/ExportOptions.plist"
+            xcodebuild -exportArchive \
+              -archivePath "${RUNNER_TEMP}/${XCODE_PROJECT_NAME}.xcarchive" \
+              -exportPath "${RUNNER_TEMP}/ipa-upload" \
+              -exportOptionsPlist "${RUNNER_TEMP}/ExportOptions.plist" \
+              -allowProvisioningUpdates \
+              -authenticationKeyPath "${KEY_PATH}" \
+              -authenticationKeyID "${ASC_KEY_ID}" \
+              -authenticationKeyIssuerID "${ASC_ISSUER_ID}" \
+              | tee "${RUNNER_TEMP}/xcodebuild-upload.log" | grep -E '(\*\* [A-Z ]+ \*\*|error:)' || true
+            grep -q '\*\* EXPORT SUCCEEDED \*\*' "${RUNNER_TEMP}/xcodebuild-upload.log" \
+              || { echo "::error::TestFlight upload failed (see xcodebuild log artifact)"; exit 1; }
+          fi
+          {
+            echo "### ✅ EGYSMASH uploaded to App Store Connect"
+            echo "- Bundle ID: \`${{ steps.cfg.outputs.bundle_id }}\`"
+            echo "- Build (CFBundleVersion): \`${{ steps.cfg.outputs.build_number }}\`"
+            echo "- Processing usually takes 5–30 min, then the build appears in TestFlight."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: TestFlight upload skipped
+        if: steps.cfg.outputs.signing == 'true' && steps.cfg.outputs.upload != 'true'
+        run: echo "::notice title=TestFlight upload skipped::upload_to_testflight=false — signed .ipa is available as an artifact."
+
+      - name: Upload xcodebuild logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: egysmash-ios-xcodebuild-logs-${{ steps.cfg.outputs.build_number }}
+          path: ${{ runner.temp }}/xcodebuild-*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Remove App Store Connect API key
+        if: always()
+        run: rm -rf "$HOME/.appstoreconnect" "${RUNNER_TEMP}/ExportOptions.plist"

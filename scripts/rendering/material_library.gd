@@ -136,6 +136,79 @@ static func get_texture(path: String) -> Texture2D:
 	return tex
 
 
+## Remaps an offline-baked grayscale roughness map once into a calibrated [dst_min, dst_max] range.
+static func _get_calibrated_roughness_tex(
+	path: String,
+	src_min: float,
+	src_max: float,
+	dst_min: float,
+	dst_max: float
+) -> Texture2D:
+	var cache_key := "%s|%.2f_%.2f" % [path, dst_min, dst_max]
+	if _tex_cache.has(cache_key):
+		return _tex_cache[cache_key] as Texture2D
+	var base := get_texture(path)
+	if base == null:
+		return null
+	var img := base.get_image()
+	if img == null:
+		return base
+	img = img.duplicate() as Image
+	if img.is_compressed():
+		img.decompress()
+	if img.has_mipmaps():
+		img.clear_mipmaps()
+	img.convert(Image.FORMAT_L8)
+	var data := img.get_data()
+	var inv_src := 1.0 / maxf(0.01, src_max - src_min)
+	var span := dst_max - dst_min
+	for i in range(data.size()):
+		var v := float(data[i]) / 255.0
+		var norm := clampf((v - src_min) * inv_src, 0.0, 1.0)
+		data[i] = clampi(int(round((dst_min + norm * span) * 255.0)), 0, 255)
+	var out_img := Image.create_from_data(img.get_width(), img.get_height(), false, Image.FORMAT_L8, data)
+	out_img.generate_mipmaps()
+	var out_tex := ImageTexture.create_from_image(out_img)
+	_tex_cache[cache_key] = out_tex
+	return out_tex
+
+
+## Synthesizes the reference vertical candy-core gradient texture (ArcadeEngine.js makeJarCoreTex).
+static func _get_jar_core_tex(color_key: String) -> Texture2D:
+	var cache_key := "jar_core_grad_%s" % color_key
+	if _tex_cache.has(cache_key):
+		return _tex_cache[cache_key] as Texture2D
+	var col: Color = JAR_CORE_MAP.get(color_key, JAR_CORE_MAP["blue"])
+	var deep := Color(col.r * 0.66, col.g * 0.66, col.b * 0.66, 1.0)
+	var soft_top := col.lerp(Color.WHITE, 0.08)
+	var w := 4
+	var h := 64
+	var data := PackedByteArray()
+	data.resize(w * h * 3)
+	# JarCore UV: v=0.0 at top (max_y), v=1.0 at bottom (min_y).
+	for y in range(h):
+		var v := float(y) / float(h - 1)
+		var c: Color
+		if v <= 0.24:
+			c = col.lerp(soft_top, v / 0.24)
+		elif v <= 0.72:
+			c = soft_top.lerp(col, (v - 0.24) / 0.48)
+		else:
+			c = col.lerp(deep, (v - 0.72) / 0.28)
+		var r8 := clampi(int(round(c.r * 255.0)), 0, 255)
+		var g8 := clampi(int(round(c.g * 255.0)), 0, 255)
+		var b8 := clampi(int(round(c.b * 255.0)), 0, 255)
+		for x in range(w):
+			var idx := (y * w + x) * 3
+			data[idx] = r8
+			data[idx + 1] = g8
+			data[idx + 2] = b8
+	var img := Image.create_from_data(w, h, false, Image.FORMAT_RGB8, data)
+	var tex := ImageTexture.create_from_image(img)
+	_tex_cache[cache_key] = tex
+	return tex
+
+
 static func _normalize_profile(profile: String) -> String:
 	var p := profile.strip_edges().to_lower()
 	if p == PROFILE_PERFORMANCE or p == PROFILE_QUALITY or p == PROFILE_BALANCED:
@@ -365,14 +438,15 @@ static func get_cannon_material(part: String) -> StandardMaterial3D:
 				var mw := StandardMaterial3D.new()
 				mw.albedo_texture = get_texture(TEX_STYLIZED_OAK)
 				mw.albedo_color = Color(0.68, 0.47, 0.30)
-				mw.metallic = 0.02
-				mw.roughness = 0.62
+				mw.metallic = 0.0
+				mw.metallic_specular = 0.28
+				mw.roughness = 0.74
 				return {
 					"mat": mw,
 					"meta": _make_meta(
-						get_texture(TEX_WOOD_OAK_N), 0.72,
-						get_texture(TEX_WOOD_R), 0.62,
-						get_texture(TEX_WOOD_AO), 0.22,
+						get_texture(TEX_WOOD_OAK_N), 0.58,
+						_get_calibrated_roughness_tex(TEX_WOOD_R, 0.58, 0.78, 0.72, 0.82), 0.74,
+						get_texture(TEX_WOOD_AO), 0.16,
 						false, 0.0, 0.0,
 						false, 0.0
 					),
@@ -431,14 +505,14 @@ static func get_table_material(key: String) -> StandardMaterial3D:
 			"Marble":
 				var m := StandardMaterial3D.new()
 				m.albedo_texture = get_texture(TEX_MARBLE_CREAM)
-				m.albedo_color = Color(0.90, 0.86, 0.80)
-				m.roughness = 0.64
+				m.albedo_color = Color(0.92, 0.89, 0.84)
+				m.roughness = 0.56
 				m.metallic = 0.02
 				return {
 					"mat": m,
 					"meta": _make_meta(
-						get_texture(TEX_MARBLE_N), 0.55,
-						get_texture(TEX_MARBLE_R), 0.64,
+						get_texture(TEX_MARBLE_N), 0.42,
+						get_texture(TEX_MARBLE_R), 0.56,
 						null, 0.0,
 						false, 0.0, 0.0,
 						false, 0.0, 0.0
@@ -447,15 +521,16 @@ static func get_table_material(key: String) -> StandardMaterial3D:
 			"Sand":
 				var m := StandardMaterial3D.new()
 				m.albedo_texture = get_texture(TEX_SANDSTONE_EGY)
-				m.albedo_color = Color(0.92, 0.85, 0.72)
-				m.roughness = 0.82
-				m.metallic = 0.02
+				m.albedo_color = Color(0.94, 0.89, 0.79)
+				m.roughness = 0.87
+				m.metallic = 0.0
+				m.metallic_specular = 0.20
 				return {
 					"mat": m,
 					"meta": _make_meta(
-						get_texture(TEX_SANDSTONE_N), 0.72,
-						get_texture(TEX_SANDSTONE_R), 0.82,
-						get_texture(TEX_SANDSTONE_AO), 0.24,
+						get_texture(TEX_SANDSTONE_N), 0.52,
+						_get_calibrated_roughness_tex(TEX_SANDSTONE_R, 0.74, 0.90, 0.84, 0.92), 0.87,
+						get_texture(TEX_SANDSTONE_AO), 0.14,
 						false, 0.0, 0.0,
 						false, 0.0
 					),
@@ -477,14 +552,16 @@ static func get_table_material(key: String) -> StandardMaterial3D:
 			"Wood":
 				var m := StandardMaterial3D.new()
 				m.albedo_texture = get_texture(TEX_STYLIZED_OAK)
-				m.roughness = 0.64
-				m.metallic = 0.03
+				m.albedo_color = Color(0.95, 0.86, 0.72)
+				m.roughness = 0.75
+				m.metallic = 0.0
+				m.metallic_specular = 0.28
 				return {
 					"mat": m,
 					"meta": _make_meta(
-						get_texture(TEX_WOOD_OAK_N), 0.68,
-						get_texture(TEX_WOOD_R), 0.64,
-						get_texture(TEX_WOOD_AO), 0.20,
+						get_texture(TEX_WOOD_OAK_N), 0.56,
+						_get_calibrated_roughness_tex(TEX_WOOD_R, 0.58, 0.78, 0.72, 0.82), 0.75,
+						get_texture(TEX_WOOD_AO), 0.16,
 						false, 0.0, 0.0,
 						false, 0.0
 					),
@@ -497,7 +574,7 @@ static func get_table_material(key: String) -> StandardMaterial3D:
 				return {
 					"mat": m,
 					"meta": _make_meta(
-						get_texture(TEX_MARBLE_N), 0.35,
+						get_texture(TEX_MARBLE_N), 0.32,
 						get_texture(TEX_MARBLE_R), 0.44,
 						null, 0.0,
 						false, 0.0, 0.0,
@@ -516,7 +593,7 @@ static func get_table_material(key: String) -> StandardMaterial3D:
 				return {
 					"mat": m,
 					"meta": _make_meta(
-						get_texture(TEX_MARBLE_N), 0.45,
+						get_texture(TEX_MARBLE_N), 0.40,
 						null, 0.14,
 						null, 0.0,
 						true, 0.22, 0.25,
@@ -525,17 +602,17 @@ static func get_table_material(key: String) -> StandardMaterial3D:
 				}
 			"Crystal":
 				var m := StandardMaterial3D.new()
-				m.albedo_color = Color(0.125, 0.753, 0.902, 0.88)
-				m.roughness = 0.08
-				m.metallic = 0.18
+				m.albedo_color = Color(0.38, 0.82, 0.92, 0.90)
+				m.roughness = 0.10
+				m.metallic = 0.10
 				m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 				return {
 					"mat": m,
 					"meta": _make_meta(
+						get_texture(TEX_MARBLE_N), 0.26,
+						null, 0.10,
 						null, 0.0,
-						null, 0.08,
-						null, 0.0,
-						true, 0.28, 0.20,
+						true, 0.26, 0.20,
 						true, 0.70, 0.06
 					),
 				}
@@ -587,10 +664,10 @@ static func get_anchor_material(part: String) -> StandardMaterial3D:
 				return _build_enamel_entry(Color(0.110, 0.698, 0.667), 0.14, 0.24, 0.28, false, 0.0, 0.0, 0.45)
 			_:
 				return _build_metal_entry(
-					Color(0.56, 0.42, 0.24),
+					Color(0.48, 0.36, 0.22),
 					_metal_bronze(),
 					0.34,
-					0.58,
+					0.54,
 					false, 0.0, 0.0
 				)
 	)
@@ -621,30 +698,30 @@ static func get_shield_material(part: String) -> StandardMaterial3D:
 		match key_norm:
 			"frame":
 				return _build_metal_entry(
-					Color(0.90, 0.65, 0.14),
+					Color(0.92, 0.68, 0.18),
 					_metal_gold(),
 					0.22,
-					0.45,
+					0.42,
 					true, 0.22, 0.65,
 					Color(0.90, 0.58, 0.08),
 					_gold_emission_energy()
 				)
 			"gem":
 				return _build_enamel_entry(
-					Color(0.110, 0.698, 0.667),
+					Color(0.16, 0.78, 0.84),
 					0.16,
-					0.18,
-					0.22,
-					true, 0.26, 0.25,
-					0.72
+					0.16,
+					0.20,
+					true, 0.28, 0.25,
+					0.78
 				)
 			_:
 				return _build_metal_entry(
-					Color(0.68, 0.46, 0.20),
+					Color(0.46, 0.35, 0.21),
 					_metal_bronze(),
-					0.30,
-					0.62,
-					true, 0.18, 0.62
+					0.32,
+					0.54,
+					true, 0.20, 0.58
 				)
 	)
 
@@ -653,16 +730,17 @@ static func get_ground_sandstone_material() -> StandardMaterial3D:
 	return _get_or_create_mat("ground_sandstone", func() -> Dictionary:
 		var m := StandardMaterial3D.new()
 		m.albedo_texture = get_texture(TEX_SANDSTONE_EGY)
-		m.albedo_color = Color(0.92, 0.85, 0.72)
-		m.roughness = 0.84
-		m.metallic = 0.02
+		m.albedo_color = Color(0.94, 0.88, 0.77)
+		m.roughness = 0.89
+		m.metallic = 0.0
+		m.metallic_specular = 0.20
 		m.uv1_scale = Vector3(5.0, 5.0, 1.0)
 		return {
 			"mat": m,
 			"meta": _make_meta(
-				get_texture(TEX_SANDSTONE_N), 0.78,
-				get_texture(TEX_SANDSTONE_R), 0.84,
-				get_texture(TEX_SANDSTONE_AO), 0.26,
+				get_texture(TEX_SANDSTONE_N), 0.58,
+				_get_calibrated_roughness_tex(TEX_SANDSTONE_R, 0.74, 0.90, 0.85, 0.93), 0.89,
+				get_texture(TEX_SANDSTONE_AO), 0.18,
 				false, 0.0, 0.0,
 				false, 0.0
 			),
@@ -757,7 +835,7 @@ static func get_piece_material(kind: String, surf_name: String, color_name: Stri
 		var is_w3 := variant == "w3"
 		if surf_name.contains("Bronze"):
 			return _get_or_create_mat("w_bronze", func() -> Dictionary:
-				return _build_metal_entry(Color(0.56, 0.38, 0.22), _metal_bronze(), 0.34, 0.56, false, 0.0, 0.0)
+				return _build_metal_entry(Color(0.50, 0.35, 0.21), _metal_bronze(), 0.34, 0.52, false, 0.0, 0.0)
 			)
 		if surf_name.contains("Brass") or surf_name.contains("Rivet"):
 			return _get_or_create_mat("w_brass", func() -> Dictionary:
@@ -777,15 +855,16 @@ static func get_piece_material(kind: String, surf_name: String, color_name: Stri
 			return _get_or_create_mat("w_frame_%s" % variant, func() -> Dictionary:
 				var m := StandardMaterial3D.new()
 				m.albedo_texture = get_texture(tex_path)
-				m.albedo_color = Color(0.957, 0.824, 0.667)
-				m.roughness = 0.62
-				m.metallic = 0.02
+				m.albedo_color = Color(0.96, 0.85, 0.70)
+				m.roughness = 0.74
+				m.metallic = 0.0
+				m.metallic_specular = 0.28
 				return {
 					"mat": m,
 					"meta": _make_meta(
-						get_texture(norm_path), 0.72,
-						get_texture(TEX_WOOD_R), 0.62,
-						get_texture(TEX_WOOD_AO), 0.20,
+						get_texture(norm_path), 0.56,
+						_get_calibrated_roughness_tex(TEX_WOOD_R, 0.58, 0.78, 0.72, 0.82), 0.74,
+						get_texture(TEX_WOOD_AO), 0.16,
 						false, 0.0, 0.0,
 						false, 0.0
 					),
@@ -794,15 +873,16 @@ static func get_piece_material(kind: String, surf_name: String, color_name: Stri
 		return _get_or_create_mat("w_panel_%s" % variant, func() -> Dictionary:
 			var m := StandardMaterial3D.new()
 			m.albedo_texture = get_texture(tex_path)
-			m.albedo_color = Color(0.918, 0.725, 0.502) if is_w3 else Color(0.863, 0.600, 0.337)
-			m.roughness = 0.68
-			m.metallic = 0.02
+			m.albedo_color = Color(0.94, 0.78, 0.58) if is_w3 else Color(0.90, 0.67, 0.43)
+			m.roughness = 0.80
+			m.metallic = 0.0
+			m.metallic_specular = 0.28
 			return {
 				"mat": m,
 				"meta": _make_meta(
-					get_texture(norm_path), 0.82,
-					get_texture(TEX_WOOD_R), 0.68,
-					get_texture(TEX_WOOD_AO), 0.24,
+					get_texture(norm_path), 0.64,
+					_get_calibrated_roughness_tex(TEX_WOOD_R, 0.58, 0.78, 0.72, 0.82), 0.80,
+					get_texture(TEX_WOOD_AO), 0.18,
 					false, 0.0, 0.0,
 					false, 0.0
 				),
@@ -816,15 +896,16 @@ static func get_piece_material(kind: String, surf_name: String, color_name: Stri
 		return _get_or_create_mat("wb_%s" % variant, func() -> Dictionary:
 			var m := StandardMaterial3D.new()
 			m.albedo_texture = get_texture(tex_path)
-			m.albedo_color = Color(0.941, 0.788, 0.616)
-			m.roughness = 0.65
-			m.metallic = 0.02
+			m.albedo_color = Color(0.95, 0.82, 0.65)
+			m.roughness = 0.76
+			m.metallic = 0.0
+			m.metallic_specular = 0.28
 			return {
 				"mat": m,
 				"meta": _make_meta(
-					get_texture(norm_path), 0.75,
-					get_texture(TEX_WOOD_R), 0.65,
-					get_texture(TEX_WOOD_AO), 0.20,
+					get_texture(norm_path), 0.58,
+					_get_calibrated_roughness_tex(TEX_WOOD_R, 0.58, 0.78, 0.72, 0.82), 0.76,
+					get_texture(TEX_WOOD_AO), 0.16,
 					false, 0.0, 0.0,
 					false, 0.0
 				),
@@ -835,21 +916,22 @@ static func get_piece_material(kind: String, surf_name: String, color_name: Stri
 		return _get_or_create_mat("wave_stone", func() -> Dictionary:
 			var m := StandardMaterial3D.new()
 			m.albedo_texture = get_texture(TEX_WAVE_CUBE)
-			m.roughness = 0.70
-			m.metallic = 0.04
+			m.roughness = 0.72
+			m.metallic = 0.02
+			m.metallic_specular = 0.32
 			return {
 				"mat": m,
 				"meta": _make_meta(
-					get_texture(TEX_STONE_N), 0.88,
-					get_texture(TEX_STONE_R), 0.70,
-					get_texture(TEX_SANDSTONE_AO), 0.20,
+					get_texture(TEX_STONE_N), 0.56,
+					get_texture(TEX_STONE_R), 0.72,
+					get_texture(TEX_SANDSTONE_AO), 0.14,
 					false, 0.0, 0.0,
 					false, 0.0
 				),
 			}
 		)
 
-	if kind in ["jamJar", "jarTall", "jarWide", "jarRound"]:
+	if kind in ["jamJar", "jarTall", "jarWide", "jarRound", "jarClassic"]:
 		var lid_key := c_key if JAR_CORE_MAP.has(c_key) else "blue"
 		if surf_name.contains("Lid"):
 			return _get_or_create_mat("jar_lid_%s" % lid_key, func() -> Dictionary:
@@ -859,13 +941,13 @@ static func get_piece_material(kind: String, surf_name: String, color_name: Stri
 					m.albedo_texture = tex
 				else:
 					m.albedo_color = JAR_CORE_MAP[lid_key]
-				m.roughness = 0.24
-				m.metallic = 0.14
+				m.roughness = 0.22
+				m.metallic = 0.12
 				return {
 					"mat": m,
 					"meta": _make_meta(
-						get_texture(TEX_ENAMEL_N), 0.30,
-						get_texture(TEX_ENAMEL_R), 0.24,
+						get_texture(TEX_ENAMEL_N), 0.24,
+						get_texture(TEX_ENAMEL_R), 0.22,
 						null, 0.0,
 						false, 0.0, 0.0,
 						true, 0.45, 0.16
@@ -875,9 +957,10 @@ static func get_piece_material(kind: String, surf_name: String, color_name: Stri
 		if surf_name.contains("Glass"):
 			return _get_or_create_mat("jar_glass", func() -> Dictionary:
 				var m := StandardMaterial3D.new()
-				m.albedo_color = Color(1.0, 1.0, 1.0, 0.16)
-				m.roughness = 0.05
-				m.metallic = 0.24
+				m.albedo_color = Color(0.98, 0.99, 1.0, 0.10)
+				m.roughness = 0.03
+				m.metallic = 0.18 if _is_web() else 0.24
+				m.metallic_specular = 0.95
 				m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 				m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 				m.render_priority = 2
@@ -885,15 +968,55 @@ static func get_piece_material(kind: String, surf_name: String, color_name: Stri
 					"mat": m,
 					"meta": _make_meta(
 						null, 0.0,
-						null, 0.05,
+						null, 0.03,
 						null, 0.0,
-						true, 0.32, 0.18,
-						true, 0.78, 0.04
+						true, 0.36, 0.12,
+						true, 0.88, 0.03
 					),
 				}
 			)
 		return _get_or_create_mat("jar_core_%s" % lid_key, func() -> Dictionary:
-			return _build_enamel_entry(JAR_CORE_MAP[lid_key], 0.04, 0.18, 0.18, true, 0.20, 0.28, 0.55)
+			var m := StandardMaterial3D.new()
+			var grad_tex := _get_jar_core_tex(lid_key)
+			if grad_tex != null:
+				m.albedo_texture = grad_tex
+				m.albedo_color = Color.WHITE
+			else:
+				m.albedo_color = JAR_CORE_MAP[lid_key]
+			m.roughness = 0.16
+			m.metallic = 0.04
+			m.emission_enabled = true
+			m.emission = JAR_CORE_MAP[lid_key]
+			m.emission_energy_multiplier = 0.08
+			return {
+				"mat": m,
+				"meta": _make_meta(
+					null, 0.0,
+					null, 0.16,
+					null, 0.0,
+					true, 0.18, 0.22,
+					true, 0.55, 0.10
+				),
+			}
+		)
+
+	if kind in ["rubberBlock", "rubberBall", "rubberCan"]:
+		return _get_or_create_mat("rubber_%s" % c_key, func() -> Dictionary:
+			var m := StandardMaterial3D.new()
+			m.albedo_color = col_main
+			m.roughness = 0.58
+			m.metallic = 0.0
+			m.metallic_specular = 0.36
+			return {
+				"mat": m,
+				"meta": _make_meta(
+					get_texture(TEX_ENAMEL_N), 0.36,
+					null, 0.58,
+					null, 0.0,
+					true, 0.20, 0.30,
+					false, 0.0
+				),
+			}
 		)
 
 	return null
@@ -996,24 +1119,30 @@ static func enhance_glb_pbr_materials(root_node: Node3D, preset: String) -> void
 
 				if nm_low.contains("wood") or nm_low.contains("stave"):
 					var is_painted := nm_low.contains("crimson") or nm_low.contains("red") or nm_low.contains("stave")
+					if not is_painted:
+						m.metallic = 0.0
+						m.metallic_specular = 0.28
 					return {
 						"mat": m,
 						"meta": _make_meta(
-							get_texture(TEX_WOOD_OAK_N), 0.58 if is_painted else 0.78,
-							get_texture(TEX_WOOD_R), 0.38 if is_painted else 0.64,
-							get_texture(TEX_WOOD_AO), 0.20,
+							get_texture(TEX_WOOD_OAK_N), 0.52 if is_painted else 0.60,
+							get_texture(TEX_WOOD_R) if is_painted else _get_calibrated_roughness_tex(TEX_WOOD_R, 0.58, 0.78, 0.72, 0.82),
+							0.38 if is_painted else 0.76,
+							get_texture(TEX_WOOD_AO), 0.16,
 							is_painted, 0.18 if is_painted else 0.0, 0.45,
 							is_painted, 0.35 if is_painted else 0.0, 0.20
 						),
 					}
 
 				if nm_low.contains("sandstone"):
+					m.metallic = 0.0
+					m.metallic_specular = 0.20
 					return {
 						"mat": m,
 						"meta": _make_meta(
-							get_texture(TEX_SANDSTONE_N), 0.72,
-							get_texture(TEX_SANDSTONE_R), 0.80,
-							get_texture(TEX_SANDSTONE_AO), 0.22,
+							get_texture(TEX_SANDSTONE_N), 0.54,
+							_get_calibrated_roughness_tex(TEX_SANDSTONE_R, 0.74, 0.90, 0.84, 0.92), 0.88,
+							get_texture(TEX_SANDSTONE_AO), 0.16,
 							false, 0.0, 0.0,
 							false, 0.0
 						),
