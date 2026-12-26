@@ -1,0 +1,28 @@
+name: Godot 4.8 JoltPhysics CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  jolt-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Godot 4.8-stable (Linux x86_64)
+        run: |
+          curl -fsSL -o godot.zip https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip
+          unzip -q godot.zip
+          chmod +x Godot_v4.8-stable_linux.x86_64
+          sudo mv Godot_v4.8-stable_linux.x86_64 /usr/local/bin/godot
+          godot --version
+
+      - name: Import assets (headless)
+        run: godot --headless --path . --import
+
+      - name: Run JoltPhysics & Smash Arena test suite
+        run: godot --headless --path . --script res://tests/test_jolt_arena.gd

@@ -1,0 +1,10 @@
+.godot/
+*.tmp
+*.log
+export_presets.cfg.bak
+builds/
+*.apk
+*.aab
+*.ipa
+*.keystore
+*.jks
