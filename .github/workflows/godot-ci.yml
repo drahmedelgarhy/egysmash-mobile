@@ -35,3 +35,10 @@ jobs:
 
       - name: Run Phase 3B — Meta Progression & 5-Tab UI Tests
         run: godot --headless --path . --script res://tests/test_meta_ui.gd
+
+      - name: Run Phase 4 — Real-Time Graphics, MaterialLibrary & Quality Profile Tests
+        run: godot --headless --path . --script res://tests/test_graphics_materials.gd
+
+      - name: Run Phase 5 — Memory Stability & Soak Stress Test
+        run: godot --headless --path . --script res://tests/test_soak.gd
+

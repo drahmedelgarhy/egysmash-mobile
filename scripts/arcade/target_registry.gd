@@ -56,6 +56,14 @@ func has_pending_events() -> bool:
 	return _pending_events > 0
 
 
+func get_pending_events_count() -> int:
+	return _pending_events
+
+
+func clear_pending_events() -> void:
+	_pending_events = 0
+
+
 func get_remaining_count() -> int:
 	return _alive_count
 

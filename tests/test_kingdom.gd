@@ -175,6 +175,23 @@ func _run_all() -> void:
 		and bool(snap0["joystick_visible"]),
 		"Live KingdomWorld loads 8 buildings, 12 citizens, 3 feluccas, 8 lotuses, GLBs=%d, joystick visible" % int(snap0["loaded_glb_count"]))
 
+	var cam_pitch0: float = float(snap0.get("camera_pitch", 0.0))
+	var cam_dist0: float = float(snap0.get("camera_dist", 0.0))
+	_assert(cam_pitch0 >= 0.65 and cam_dist0 >= 17.0,
+		"Default explore camera starts elevated Isometric/Bird's-eye (pitch=%.2f >= 0.65, dist=%.2f >= 17.0)" % [cam_pitch0, cam_dist0])
+
+	gs.set("quality_profile", "performance")
+	gs.emit_signal("state_changed")
+	var sun_perf: bool = (kw.get("_sun") as DirectionalLight3D).shadow_enabled
+	var sparkles: Array = kw.get("_fountain_sparkles") as Array
+	var sparkle_perf_vis: bool = (sparkles[0]["node"] as Node3D).visible if not sparkles.is_empty() else true
+	gs.set("quality_profile", "balanced")
+	gs.emit_signal("state_changed")
+	var sun_bal: bool = (kw.get("_sun") as DirectionalLight3D).shadow_enabled
+	var sparkle_bal_vis: bool = (sparkles[0]["node"] as Node3D).visible if not sparkles.is_empty() else false
+	_assert(not sun_perf and not sparkle_perf_vis and sun_bal and sparkle_bal_vis,
+		"KingdomWorld quality profile toggles sun shadows and fountain sparkles cleanly")
+
 	# 7. Inspect mode hides joystick & shows Inspect Card
 	var inspected: bool = bool(kw.call("inspect_building", "bld_palace_1"))
 	var snap_ins: Dictionary = kw.call("get_debug_snapshot")

@@ -8,9 +8,12 @@ signal state_changed
 const SAVE_PATH := "user://egysmash_save.json"
 const MAX_HEARTS := 5
 const HEART_REGEN_SEC := 900 # 15 minutes per heart
+const VALID_QUALITY_PROFILES: Array[String] = ["performance", "balanced", "quality"]
 
 var language: String = "ar"
 var muted: bool = false
+var quality_profile: String = "balanced"
+var reduce_motion: bool = false
 var current_level: int = 1
 var highest_unlocked_level: int = 1
 var gold: int = 2500
@@ -60,11 +63,13 @@ func _process(_delta: float) -> void:
 			tick_heart_regen()
 
 
-func save_state() -> void:
-	var payload := {
-		"version": 2,
+func to_save_dict() -> Dictionary:
+	return {
+		"version": 3,
 		"language": language,
 		"muted": muted,
+		"quality_profile": quality_profile,
+		"reduce_motion": reduce_motion,
 		"current_level": current_level,
 		"highest_unlocked_level": highest_unlocked_level,
 		"gold": gold,
@@ -87,25 +92,14 @@ func save_state() -> void:
 		"last_wheel_day": last_wheel_day,
 		"city_state": city_state,
 	}
-	var file := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
-	if file != null:
-		file.store_string(JSON.stringify(payload, "\t"))
-		file.close()
 
 
-func load_state() -> void:
-	if not FileAccess.file_exists(SAVE_PATH):
-		return
-	var file := FileAccess.open(SAVE_PATH, FileAccess.READ)
-	if file == null:
-		return
-	var parsed: Variant = JSON.parse_string(file.get_as_text())
-	file.close()
-	if typeof(parsed) != TYPE_DICTIONARY:
-		return
-	var d: Dictionary = parsed
+func from_save_dict(d: Dictionary) -> void:
 	language = str(d.get("language", language))
 	muted = bool(d.get("muted", muted))
+	var loaded_quality: String = str(d.get("quality_profile", "balanced")).strip_edges().to_lower()
+	quality_profile = loaded_quality if VALID_QUALITY_PROFILES.has(loaded_quality) else "balanced"
+	reduce_motion = bool(d.get("reduce_motion", false))
 	current_level = maxi(1, int(d.get("current_level", current_level)))
 	highest_unlocked_level = maxi(current_level, int(d.get("highest_unlocked_level", highest_unlocked_level)))
 	gold = maxi(0, int(d.get("gold", gold)))
@@ -140,6 +134,26 @@ func load_state() -> void:
 	state_changed.emit()
 
 
+func save_state() -> void:
+	var file := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+	if file != null:
+		file.store_string(JSON.stringify(to_save_dict(), "\t"))
+		file.close()
+
+
+func load_state() -> void:
+	if not FileAccess.file_exists(SAVE_PATH):
+		return
+	var file := FileAccess.open(SAVE_PATH, FileAccess.READ)
+	if file == null:
+		return
+	var parsed: Variant = JSON.parse_string(file.get_as_text())
+	file.close()
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return
+	from_save_dict(parsed as Dictionary)
+
+
 func set_language(lang: String) -> void:
 	language = "en" if lang == "en" else "ar"
 	save_state()
@@ -151,6 +165,33 @@ func toggle_muted() -> bool:
 	save_state()
 	state_changed.emit()
 	return muted
+
+
+func set_quality_profile(profile: String) -> void:
+	var normalized: String = profile.strip_edges().to_lower()
+	if not VALID_QUALITY_PROFILES.has(normalized):
+		return
+	if quality_profile == normalized:
+		return
+	quality_profile = normalized
+	save_state()
+	state_changed.emit()
+
+
+func get_quality_profile() -> String:
+	return quality_profile
+
+
+func set_reduce_motion(enabled: bool) -> void:
+	if reduce_motion == enabled:
+		return
+	reduce_motion = enabled
+	save_state()
+	state_changed.emit()
+
+
+func get_reduce_motion() -> bool:
+	return reduce_motion
 
 
 func add_currency(currency: String, amount: int) -> void:
@@ -237,15 +278,40 @@ func refill_hearts_with_gold(cost: int = 250) -> bool:
 	return true
 
 
-func add_smashed_targets(count: int) -> void:
+var _dirty_save: bool = false
+
+
+func add_smashed_targets(count: int, defer_save: bool = false) -> void:
 	if count <= 0:
 		return
 	total_targets_smashed += count
+	if defer_save:
+		_dirty_save = true
+		return
+	_dirty_save = false
 	save_state()
 	state_changed.emit()
 
 
+func flush_pending_save() -> void:
+	if not _dirty_save:
+		return
+	_dirty_save = false
+	save_state()
+	state_changed.emit()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_WM_CLOSE_REQUEST:
+		flush_pending_save()
+
+
+func _exit_tree() -> void:
+	flush_pending_save()
+
+
 func record_level_victory(level_id: int, run_id: String, stars: int, bonus_balls: int) -> Dictionary:
+	_dirty_save = false
 	if completed_runs.has(run_id):
 		return {"duplicate": true, "gold_awarded": 0, "gems_awarded": 0, "xp_awarded": 0}
 	completed_runs[run_id] = true

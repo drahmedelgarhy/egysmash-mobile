@@ -171,7 +171,100 @@ func _run_all() -> void:
 		"Switching AR <-> EN updates all 5 bottom-nav button labels cleanly"
 	)
 
+	# 9. Zero-idle-motion test on Home lobby (60 ticks of _process)
+	shell.open_tab("nav_home")
+	await process_frame
+	var btn_play: Button = shell.get("_btn_play") as Button
+	var home_bg: TextureRect = shell.get("_home_bg_art") as TextureRect
+	var home_logo: TextureRect = shell.get("_view_home_logo") as TextureRect
+	var logo_top_before: float = home_logo.offset_top if home_logo != null else -999.0
+	for _t: int in range(60):
+		shell._process(0.05)
+	_assert(
+		btn_play != null and btn_play.scale == Vector2.ONE
+		and home_bg != null and home_bg.scale == Vector2.ONE
+		and home_logo != null and is_equal_approx(home_logo.offset_top, logo_top_before),
+		"Zero-idle-motion holds on Home over 60 ticks (btn_play.scale=%s, bg.scale=%s, logo_top=%.1f)" % [
+			str(btn_play.scale if btn_play != null else Vector2.ZERO),
+			str(home_bg.scale if home_bg != null else Vector2.ZERO),
+			home_logo.offset_top if home_logo != null else -1.0,
+		]
+	)
+
+	# 10. Compact logo bounds test (width <= 280, height <= 130)
+	var logo_w: float = (home_logo.offset_right - home_logo.offset_left) if home_logo != null else 999.0
+	var logo_h: float = (home_logo.offset_bottom - home_logo.offset_top) if home_logo != null else 999.0
+	_assert(
+		home_logo != null
+		and logo_w <= 280.0 and logo_h <= 130.0
+		and home_logo.size.x <= 280.0 and home_logo.size.y <= 130.0,
+		"Compact Home logo stays within bounds (offset=%.0fx%.0f, size=%.0fx%.0f)" % [
+			logo_w, logo_h,
+			home_logo.size.x if home_logo != null else 0.0,
+			home_logo.size.y if home_logo != null else 0.0,
+		]
+	)
+
+	# 11. Quality Profile & Reduce Motion persistence + v2 migration test (isolated fresh GameState instances)
+	var gs_script: GDScript = load("res://scripts/autoload/game_state.gd") as GDScript
+	var gs_src: Node = gs_script.new()
+	gs_src.set("gold", 4321)
+	gs_src.set("gems", 77)
+	gs_src.set("current_level", 9)
+	gs_src.set("level_stars", {"1": 3, "2": 2})
+	gs_src.set("city_state", {"unlockedZones": ["core_plaza"], "buildings": [{"id": "b1", "type": "royal_palace"}]})
+	gs_src.set("quality_profile", "performance")
+	gs_src.set("reduce_motion", true)
+	var saved_dict: Dictionary = gs_src.call("to_save_dict") as Dictionary
+
+	var gs_dst: Node = gs_script.new()
+	gs_dst.call("from_save_dict", saved_dict)
+	var dst_city: Dictionary = gs_dst.get("city_state") as Dictionary
+	var dst_stars: Dictionary = gs_dst.get("level_stars") as Dictionary
+	var persist_ok: bool = (
+		str(gs_dst.call("get_quality_profile")) == "performance"
+		and bool(gs_dst.call("get_reduce_motion")) == true
+		and int(gs_dst.get("gold")) == 4321
+		and int(gs_dst.get("gems")) == 77
+		and int(gs_dst.get("current_level")) == 9
+		and int(dst_stars.get("1", 0)) == 3
+		and (dst_city.get("buildings", []) as Array).size() == 1
+	)
+
+	var v2_dict: Dictionary = saved_dict.duplicate(true)
+	v2_dict["version"] = 2
+	v2_dict.erase("quality_profile")
+	v2_dict.erase("reduce_motion")
+	var gs_mig: Node = gs_script.new()
+	gs_mig.set("quality_profile", "quality")
+	gs_mig.set("reduce_motion", true)
+	gs_mig.call("from_save_dict", v2_dict)
+	var mig_ok: bool = (
+		str(gs_mig.call("get_quality_profile")) == "balanced"
+		and bool(gs_mig.call("get_reduce_motion")) == false
+	)
+	gs_src.free()
+	gs_dst.free()
+	gs_mig.free()
+	_assert(persist_ok and mig_ok,
+		"Quality Profile & Reduce Motion persist across save dict without altering progression, and v2 saves migrate cleanly to balanced/false")
+
+	# 12. Bilingual Font Switch test (Cairo AR vs Nunito Sans EN)
+	const UiThemeScript := preload("res://scripts/ui/ui_theme.gd")
+	var font_ar: Font = UiThemeScript.get_font("ar", 700)
+	var font_en: Font = UiThemeScript.get_font("en", 700)
+	var base_ar: Font = (font_ar as FontVariation).base_font if font_ar is FontVariation else font_ar
+	var base_en: Font = (font_en as FontVariation).base_font if font_en is FontVariation else font_en
+	_assert(
+		font_ar != null and font_en != null
+		and font_ar != font_en
+		and base_ar != null and base_en != null and base_ar != base_en,
+		"UiTheme.get_font('ar', 700) and get_font('en', 700) return distinct Cairo vs Nunito Sans FontVariations"
+	)
+
 	# Clean up test save file
+	shell.queue_free()
+	await process_frame
 	if FileAccess.file_exists(save_path):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(save_path))
 

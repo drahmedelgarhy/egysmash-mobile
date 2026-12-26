@@ -95,6 +95,21 @@ const STRINGS := {
 		"equip": "تجهيز",
 		"equipped": "مُجهّز",
 		"buy": "شراء",
+		# Pause, Settings, Quality & End States
+		"pause": "إيقاف مؤقت",
+		"resume": "استكمال",
+		"home": "الرئيسية",
+		"quality_label": "جودة الرسومات",
+		"quality_performance": "أداء",
+		"quality_balanced": "متوازن",
+		"quality_quality": "عالية",
+		"reduce_motion": "تقليل الحركة",
+		"reduce_motion_on": "تقليل الحركة: مفعّل",
+		"reduce_motion_off": "تقليل الحركة: متوقف",
+		"level_complete": "أحسنت! اكتمل الدور",
+		"try_again": "حاول مرة أخرى",
+		"settings_audio": "الصوت",
+		"settings_language": "اللغة",
 	},
 	"en": {
 		"nav_rewards": "Rewards",
@@ -180,6 +195,20 @@ const STRINGS := {
 		"equip": "Equip",
 		"equipped": "Equipped",
 		"buy": "Buy",
+		"pause": "Pause",
+		"resume": "Resume",
+		"home": "Home",
+		"quality_label": "Graphics Quality",
+		"quality_performance": "Performance",
+		"quality_balanced": "Balanced",
+		"quality_quality": "Quality",
+		"reduce_motion": "Reduce Motion",
+		"reduce_motion_on": "Reduce Motion: ON",
+		"reduce_motion_off": "Reduce Motion: OFF",
+		"level_complete": "Level Complete!",
+		"try_again": "Try Again",
+		"settings_audio": "Audio",
+		"settings_language": "Language",
 	},
 }
 
@@ -196,7 +225,7 @@ func _ready() -> void:
 func apply_language(lang: String) -> void:
 	var norm := "en" if lang == "en" else "ar"
 	var gs := _gs()
-	if gs != null:
+	if gs != null and str(gs.get("language")) != norm:
 		gs.call("set_language", norm)
 	TranslationServer.set_locale(norm)
 	language_changed.emit(norm)

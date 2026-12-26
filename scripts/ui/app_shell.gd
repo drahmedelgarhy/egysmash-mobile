@@ -52,7 +52,7 @@ class GoldenWheelCanvas extends Control:
 
 		var count: int = maxi(1, wedges.size())
 		var step: float = TAU / float(count)
-		var font_res: Font = UiTheme.get_cairo_bold(800)
+		var font_res: Font = UiTheme.get_font("ar" if is_arabic else "en", 700)
 
 		for i in range(count):
 			var w: Dictionary = wedges[i] as Dictionary if i < wedges.size() else {}
@@ -68,11 +68,11 @@ class GoldenWheelCanvas extends Control:
 				var ang: float = lerpf(a0, a1, float(s) / float(segs))
 				pts.append(center + Vector2(cos(ang), sin(ang)) * radius)
 			draw_colored_polygon(pts, col)
-			draw_polyline(pts, UiTheme.GOLD_BRIGHT, 3.0)
+			draw_polyline(pts, UiTheme.GOLD_BRIGHT, 2.0)
 
 			# Rim bulb stud
 			var stud_pos: Vector2 = center + Vector2(cos(a0), sin(a0)) * (radius + 9.0)
-			draw_circle(stud_pos, 5.5, Color(1.0, 0.96, 0.78))
+			draw_circle(stud_pos, 5.0, Color(1.0, 0.96, 0.78))
 
 			# Wedge text (high contrast dark navy ink on bright gold/yellow wedges)
 			if font_res != null:
@@ -81,10 +81,10 @@ class GoldenWheelCanvas extends Control:
 				var lbl: String = str(w.get("label_ar", "")) if is_arabic else str(w.get("label_en", ""))
 				var is_light: bool = col.get_luminance() > 0.58
 				var txt_col: Color = UiTheme.ROYAL_BLUE_DEEP if is_light else UiTheme.TEXT_WHITE
-				var out_col: Color = Color(1.0, 1.0, 1.0, 0.55) if is_light else Color(0.04, 0.08, 0.22, 0.85)
+				var out_col: Color = Color(1.0, 1.0, 1.0, 0.45) if is_light else Color(0.04, 0.08, 0.22, 0.72)
 				draw_set_transform(text_pos, mid_ang + PI * 0.5, Vector2.ONE)
-				draw_string_outline(font_res, Vector2(-60.0, 6.0), lbl, HORIZONTAL_ALIGNMENT_CENTER, 120.0, 19, 4, out_col)
-				draw_string(font_res, Vector2(-60.0, 6.0), lbl, HORIZONTAL_ALIGNMENT_CENTER, 120.0, 19, txt_col)
+				draw_string_outline(font_res, Vector2(-60.0, 6.0), lbl, HORIZONTAL_ALIGNMENT_CENTER, 120.0, 18, 2, out_col)
+				draw_string(font_res, Vector2(-60.0, 6.0), lbl, HORIZONTAL_ALIGNMENT_CENTER, 120.0, 18, txt_col)
 				draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 		# Center medallion hub
@@ -109,7 +109,6 @@ var _active_tab: String = "nav_home"
 var _active_collection_subtab: String = "cannon"
 var _splash_dismissed: bool = false
 var _heart_tick_accum: float = 0.0
-var _anim_time: float = 0.0
 var _is_spinning_wheel: bool = false
 var _last_wheel_reward_text: String = ""
 
@@ -178,9 +177,14 @@ var _btn_refill_close: Button
 
 var _settings_modal: PanelContainer
 var _lbl_settings_title: Label
+var _lbl_settings_audio: Label
 var _btn_sound_toggle: Button
+var _lbl_settings_lang: Label
 var _btn_modal_lang_ar: Button
 var _btn_modal_lang_en: Button
+var _lbl_quality_title: Label
+var _quality_buttons: Dictionary = {} # profile -> Button
+var _btn_reduce_motion: Button
 var _btn_settings_close: Button
 
 # Embedded 3D worlds
@@ -228,10 +232,40 @@ func _play_sfx(event_name: String) -> void:
 		sfx.call("play", event_name)
 
 
+func _reduce_motion() -> bool:
+	var gs: Node = _gs()
+	if gs != null and gs.has_method("get_reduce_motion"):
+		return bool(gs.call("get_reduce_motion"))
+	return false
+
+
+func _animate_press_down(target: Control) -> void:
+	if target == null:
+		return
+	target.pivot_offset = target.size * 0.5
+	if _reduce_motion():
+		target.scale = Vector2.ONE
+	else:
+		target.scale = Vector2(0.97, 0.97)
+
+
+func _animate_press_up(target: Control) -> void:
+	if target == null:
+		return
+	target.pivot_offset = target.size * 0.5
+	if _reduce_motion() or not is_inside_tree():
+		target.scale = Vector2.ONE
+		return
+	var tw := create_tween()
+	tw.set_trans(Tween.TRANS_QUAD)
+	tw.set_ease(Tween.EASE_OUT)
+	tw.tween_property(target, "scale", Vector2.ONE, 0.08)
+
+
 func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	theme = UiTheme.build_app_theme()
+	theme = UiTheme.build_app_theme(_is_ar())
 	_load_catalog()
 	_build_ui()
 	_connect_autoloads()
@@ -242,33 +276,28 @@ func _ready() -> void:
 	if not _splash_dismissed:
 		_splash_timer = Timer.new()
 		_splash_timer.one_shot = true
-		_splash_timer.wait_time = 1.5
+		_splash_timer.wait_time = 0.45
 		_splash_timer.timeout.connect(skip_splash)
 		add_child(_splash_timer)
 		_splash_timer.start()
 
 
 func _process(delta: float) -> void:
-	_anim_time += delta
+	if _shell_chrome == null or not _shell_chrome.visible:
+		return
+	var gs: Node = _gs()
+	if gs == null or int(gs.get("hearts")) >= 5:
+		return
 	_heart_tick_accum += delta
 	if _heart_tick_accum >= 0.5:
 		_heart_tick_accum = 0.0
-		_refresh_top_bar()
-
-	# Living idle animations on the sunlit Home lobby
-	if _active_tab == "nav_home" and _active_arena == null and _shell_chrome != null and _shell_chrome.visible:
-		if _home_bg_art != null and _home_bg_art.size.x > 1.0:
-			_home_bg_art.pivot_offset = _home_bg_art.size * 0.5
-			var bg_scale: float = 1.028 + sin(_anim_time * 1.05) * 0.016
-			_home_bg_art.scale = Vector2(bg_scale, bg_scale)
-		if _view_home_logo != null:
-			var bob: float = sin(_anim_time * 1.75) * 5.0
-			_view_home_logo.offset_top = 2.0 + bob
-			_view_home_logo.offset_bottom = 286.0 + bob
-		if _btn_play != null and _btn_play.size.x > 1.0 and not _btn_play.is_pressed():
-			_btn_play.pivot_offset = _btn_play.size * 0.5
-			var p_scale: float = 1.0 + sin(_anim_time * 3.1) * 0.022
-			_btn_play.scale = Vector2(p_scale, p_scale)
+		if _lbl_hearts != null:
+			var hearts: int = int(gs.get("hearts"))
+			if hearts >= 5:
+				_lbl_hearts.text = "%d/5" % hearts
+			else:
+				var rem: int = int(gs.call("get_heart_regen_remaining_sec"))
+				_lbl_hearts.text = "%d/5 %02d:%02d" % [hearts, rem / 60, rem % 60]
 
 
 func _connect_autoloads() -> void:
@@ -377,7 +406,7 @@ func _build_ui() -> void:
 	_home_bg_art.texture = UiTheme.load_icon(LOBBY_HERO_PATH)
 	_home_bg_art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_home_bg_art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	_home_bg_art.scale = Vector2(1.028, 1.028)
+	_home_bg_art.scale = Vector2.ONE
 	_home_bg_clip.add_child(_home_bg_art)
 
 	# 4. 3D world host (Kingdom / SmashArena)
@@ -425,10 +454,10 @@ func _make_top_pill_panel(border_col: Color, bg_col: Color = Color(0.06, 0.25, 0
 	pill.add_theme_stylebox_override("panel", UiTheme.make_gloss_pill_style(
 		bg_col,
 		border_col,
-		Color(0.02, 0.10, 0.30, 0.55),
+		Color(0.02, 0.10, 0.30, 0.45),
 		31,
-		3,
-		4.0,
+		2,
+		3.0,
 		10,
 		4
 	))
@@ -439,9 +468,9 @@ func _make_plus_circle_button(node_name: String) -> Button:
 	var btn := Button.new()
 	btn.name = node_name
 	btn.text = "+"
-	btn.custom_minimum_size = Vector2(46.0, 46.0)
+	btn.custom_minimum_size = Vector2(44.0, 44.0)
 	btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	UiTheme.apply_3d_button(btn, UiTheme.EMERALD, Color.WHITE, 26, 23, 0, 0, 2)
+	UiTheme.apply_3d_button(btn, UiTheme.EMERALD, Color.WHITE, 22, 22, 0, 0, 2, false)
 	return btn
 
 
@@ -461,7 +490,7 @@ func _build_top_bar(parent: Control) -> void:
 	margin.add_theme_constant_override("margin_bottom", 8)
 	_top_bar.add_child(margin)
 
-	# Keep LTR bar symmetry matching bl_02_lobby_ar.png (Avatar left, Pills center, Gear right)
+	# Keep LTR bar symmetry matching approved lobby layout (Avatar left, Pills center, Gear right)
 	var hbox := HBoxContainer.new()
 	hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hbox.layout_direction = Control.LAYOUT_DIRECTION_LTR
@@ -472,16 +501,16 @@ func _build_top_bar(parent: Control) -> void:
 	# 1. Circular Golden-Rimmed Pharaoh Avatar (tappable -> Skins)
 	var avatar_wrap := Control.new()
 	avatar_wrap.name = "TopAvatarWrap"
-	avatar_wrap.custom_minimum_size = Vector2(88.0, 88.0)
+	avatar_wrap.custom_minimum_size = Vector2(86.0, 86.0)
 	avatar_wrap.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	hbox.add_child(avatar_wrap)
 
 	var avatar_frame := UiTheme.make_clipped_image(
 		"res://assets/icons/hero_young_pharaoh.png",
-		Vector2(88.0, 88.0),
-		44,
+		Vector2(86.0, 86.0),
+		43,
 		UiTheme.GOLD_BRIGHT,
-		4,
+		2,
 		TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	)
 	avatar_frame.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -511,10 +540,10 @@ func _build_top_bar(parent: Control) -> void:
 	gold_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	gold_pill.add_child(gold_row)
 
-	gold_row.add_child(_make_icon_rect("res://assets/icons/ico_coin.png", Vector2(44.0, 44.0)))
+	gold_row.add_child(_make_icon_rect("res://assets/icons/ico_coin.png", Vector2(42.0, 42.0)))
 	_lbl_gold = Label.new()
 	_lbl_gold.text = "2,500"
-	UiTheme.style_label(_lbl_gold, 22, UiTheme.TEXT_WHITE, true, UiTheme.ROYAL_BLUE_DEEP, 4)
+	UiTheme.apply_text_style(_lbl_gold, "currency", _is_ar(), UiTheme.TEXT_WHITE, UiTheme.ROYAL_BLUE_DEEP, 0)
 	gold_row.add_child(_lbl_gold)
 
 	_btn_gold_plus = _make_plus_circle_button("BtnGoldWorkshop")
@@ -536,10 +565,10 @@ func _build_top_bar(parent: Control) -> void:
 	gem_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	gem_pill.add_child(gem_row)
 
-	gem_row.add_child(_make_icon_rect("res://assets/icons/icon_diamond.png", Vector2(42.0, 42.0)))
+	gem_row.add_child(_make_icon_rect("res://assets/icons/icon_diamond.png", Vector2(40.0, 40.0)))
 	_lbl_gems = Label.new()
 	_lbl_gems.text = "45"
-	UiTheme.style_label(_lbl_gems, 22, UiTheme.TEXT_WHITE, true, UiTheme.ROYAL_BLUE_DEEP, 4)
+	UiTheme.apply_text_style(_lbl_gems, "currency", _is_ar(), UiTheme.TEXT_WHITE, UiTheme.ROYAL_BLUE_DEEP, 0)
 	gem_row.add_child(_lbl_gems)
 
 	# 4. Ruby Heart Pill + Green '+' Refill button
@@ -553,10 +582,10 @@ func _build_top_bar(parent: Control) -> void:
 	heart_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	heart_pill.add_child(heart_row)
 
-	heart_row.add_child(_make_icon_rect("res://assets/icons/ico_heart.png", Vector2(44.0, 44.0)))
+	heart_row.add_child(_make_icon_rect("res://assets/icons/ico_heart.png", Vector2(42.0, 42.0)))
 	_lbl_hearts = Label.new()
 	_lbl_hearts.text = "5/5"
-	UiTheme.style_label(_lbl_hearts, 22, UiTheme.TEXT_WHITE, true, UiTheme.RUBY_DARK, 4)
+	UiTheme.apply_text_style(_lbl_hearts, "currency", _is_ar(), UiTheme.TEXT_WHITE, UiTheme.RUBY_DARK, 0)
 	heart_row.add_child(_lbl_hearts)
 
 	_btn_hearts_plus = _make_plus_circle_button("BtnRefillHearts")
@@ -577,7 +606,7 @@ func _build_top_bar(parent: Control) -> void:
 	_btn_lang.text = "EN"
 	_btn_lang.custom_minimum_size = Vector2(78.0, 62.0)
 	_btn_lang.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	UiTheme.apply_3d_button(_btn_lang, UiTheme.AMETHYST, UiTheme.GOLD_BRIGHT, 20, 20, 10, 6, 3)
+	UiTheme.apply_3d_button(_btn_lang, UiTheme.AMETHYST, UiTheme.GOLD_BRIGHT, 18, 18, 10, 6, 2, not _is_ar())
 	_btn_lang.pressed.connect(toggle_language)
 	hbox.add_child(_btn_lang)
 
@@ -587,10 +616,10 @@ func _build_top_bar(parent: Control) -> void:
 	_btn_settings.icon = UiTheme.load_icon("res://assets/icons/ico_gear.png")
 	_btn_settings.expand_icon = true
 	_btn_settings.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_btn_settings.add_theme_constant_override("icon_max_width", 44)
-	_btn_settings.custom_minimum_size = Vector2(72.0, 72.0)
+	_btn_settings.add_theme_constant_override("icon_max_width", 42)
+	_btn_settings.custom_minimum_size = Vector2(70.0, 70.0)
 	_btn_settings.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	UiTheme.apply_3d_button(_btn_settings, UiTheme.ROYAL_BLUE, UiTheme.GOLD_BRIGHT, 20, 20, 8, 8, 3)
+	UiTheme.apply_3d_button(_btn_settings, UiTheme.ROYAL_BLUE, UiTheme.GOLD_BRIGHT, 18, 18, 8, 8, 2, _is_ar())
 	_btn_settings.pressed.connect(func() -> void:
 		_play_sfx("ui_tap")
 		_open_settings_modal()
@@ -605,12 +634,12 @@ func _update_top_bar_chrome() -> void:
 		_top_bar.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	else:
 		var bar_sb: StyleBoxFlat = UiTheme.make_panel_style(Color(0.08, 0.36, 0.80, 0.94), UiTheme.GOLD_BRIGHT, 0, 0, 0, 0)
-		bar_sb.border_width_bottom = 3
-		bar_sb.corner_radius_bottom_left = 26
-		bar_sb.corner_radius_bottom_right = 26
-		bar_sb.shadow_color = Color(0.02, 0.08, 0.28, 0.38)
-		bar_sb.shadow_size = 10
-		bar_sb.shadow_offset = Vector2(0.0, 5.0)
+		bar_sb.border_width_bottom = 2
+		bar_sb.corner_radius_bottom_left = 24
+		bar_sb.corner_radius_bottom_right = 24
+		bar_sb.shadow_color = Color(0.02, 0.08, 0.28, 0.30)
+		bar_sb.shadow_size = 8
+		bar_sb.shadow_offset = Vector2(0.0, 4.0)
 		_top_bar.add_theme_stylebox_override("panel", bar_sb)
 
 
@@ -621,16 +650,16 @@ func _build_bottom_dock(parent: Control) -> void:
 	var dock_sb: StyleBoxFlat = StyleBoxFlat.new()
 	dock_sb.bg_color = UiTheme.SKY_DOCK
 	dock_sb.border_color = UiTheme.GOLD_BRIGHT
-	dock_sb.border_width_top = 4
-	dock_sb.corner_radius_top_left = 30
-	dock_sb.corner_radius_top_right = 30
+	dock_sb.border_width_top = 2
+	dock_sb.corner_radius_top_left = 28
+	dock_sb.corner_radius_top_right = 28
 	dock_sb.content_margin_left = 10
 	dock_sb.content_margin_right = 10
 	dock_sb.content_margin_top = 6
 	dock_sb.content_margin_bottom = 8
-	dock_sb.shadow_color = Color(0.02, 0.14, 0.38, 0.42)
-	dock_sb.shadow_size = 14
-	dock_sb.shadow_offset = Vector2(0.0, -4.0)
+	dock_sb.shadow_color = Color(0.02, 0.14, 0.38, 0.34)
+	dock_sb.shadow_size = 12
+	dock_sb.shadow_offset = Vector2(0.0, -3.0)
 	dock_sb.anti_aliasing = true
 	_bottom_dock.add_theme_stylebox_override("panel", dock_sb)
 	parent.add_child(_bottom_dock)
@@ -642,7 +671,7 @@ func _build_bottom_dock(parent: Control) -> void:
 	_bottom_dock.add_child(dock_stack)
 
 	# Subtle top sky gloss highlight bar
-	UiTheme.add_top_gloss(dock_stack, 0.34, 24, 0.14, 12.0, 2.0)
+	UiTheme.add_top_gloss(dock_stack, 0.34, 22, 0.12, 12.0, 2.0)
 
 	var hbox := HBoxContainer.new()
 	hbox.name = "BottomNavButtons"
@@ -742,19 +771,14 @@ func _make_lobby_badge(
 		on_press.call()
 	)
 	btn.button_down.connect(func() -> void:
-		wrap.pivot_offset = wrap.size * 0.5
-		wrap.scale = Vector2(0.92, 0.92)
+		_animate_press_down(wrap)
 	)
 	btn.button_up.connect(func() -> void:
-		wrap.pivot_offset = wrap.size * 0.5
-		var tw := create_tween()
-		tw.set_trans(Tween.TRANS_BACK)
-		tw.set_ease(Tween.EASE_OUT)
-		tw.tween_property(wrap, "scale", Vector2.ONE, 0.18)
+		_animate_press_up(wrap)
 	)
 	wrap.add_child(btn)
 
-	# Glossy 3D rounded square icon tile
+	# Refined calm 3D rounded square icon tile (2px gold trim)
 	var tile_frame := PanelContainer.new()
 	tile_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	tile_frame.anchor_left = 0.5
@@ -768,10 +792,10 @@ func _make_lobby_badge(
 	var tile_sb := UiTheme.make_gloss_pill_style(
 		bottom_col,
 		UiTheme.GOLD_BRIGHT,
-		bottom_col.darkened(0.45),
-		28,
-		4,
-		5.0,
+		bottom_col.darkened(0.42),
+		26,
+		2,
+		3.5,
 		4,
 		4
 	)
@@ -798,7 +822,7 @@ func _make_lobby_badge(
 	grad_rect.stretch_mode = TextureRect.STRETCH_SCALE
 	tile_clip.add_child(grad_rect)
 
-	UiTheme.add_top_gloss(tile_clip, 0.48, 22, 0.30, 5.0, 3.0)
+	UiTheme.add_top_gloss(tile_clip, 0.48, 22, 0.24, 5.0, 3.0)
 
 	var icon_rect := _make_icon_rect(icon_path, Vector2(86.0, 86.0))
 	icon_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -818,16 +842,16 @@ func _make_lobby_badge(
 	pill.anchor_bottom = 1.0
 	pill.offset_left = -74.0
 	pill.offset_right = 74.0
-	pill.offset_top = -42.0
+	pill.offset_top = -40.0
 	pill.offset_bottom = -4.0
 	var pill_sb := UiTheme.make_gloss_pill_style(
 		Color(0.05, 0.22, 0.60, 0.96),
-		Color(0.95, 0.98, 1.0, 0.92),
-		Color(0.02, 0.08, 0.26, 0.65),
+		Color(0.95, 0.98, 1.0, 0.85),
+		Color(0.02, 0.08, 0.26, 0.55),
 		18,
 		2,
-		3.0,
-		10,
+		2.5,
+		8,
 		2
 	)
 	pill.add_theme_stylebox_override("panel", pill_sb)
@@ -838,7 +862,7 @@ func _make_lobby_badge(
 	lbl.text = label_ar if _is_ar() else label_en
 	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	UiTheme.style_label(lbl, 20, UiTheme.TEXT_WHITE, true, UiTheme.ROYAL_BLUE_DEEP, 0)
+	UiTheme.apply_text_style(lbl, "caption", _is_ar(), UiTheme.TEXT_WHITE, UiTheme.ROYAL_BLUE_DEEP, 0)
 	pill.add_child(lbl)
 
 	# Optional red '!' notification badge at top-right corner
@@ -849,10 +873,10 @@ func _make_lobby_badge(
 		notif.anchor_right = 1.0
 		notif.anchor_top = 0.0
 		notif.anchor_bottom = 0.0
-		notif.offset_left = -46.0
-		notif.offset_right = -10.0
-		notif.offset_top = 0.0
-		notif.offset_bottom = 36.0
+		notif.offset_left = -44.0
+		notif.offset_right = -8.0
+		notif.offset_top = 2.0
+		notif.offset_bottom = 38.0
 		notif.visible = false
 		wrap.add_child(notif)
 
@@ -867,7 +891,7 @@ func _make_lobby_badge(
 
 
 func _build_home_view() -> void:
-	# Full-screen locked living lobby (ZERO scrolling into empty dark void!)
+	# Full-screen locked sunlit lobby (ZERO scrolling, ZERO idle bobbing/pulsing)
 	_view_home_root = Control.new()
 	_view_home_root.name = "View_nav_home"
 	_view_home_root.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -877,7 +901,7 @@ func _build_home_view() -> void:
 	_content_host.add_child(_view_home_root)
 	_views["nav_home"] = _view_home_root
 
-	# 1. Floating official approved 3D EGYSMASH logo in the bright upper sky
+	# 1. Compact, refined static official EGYSMASH logo (264x116)
 	_view_home_logo = TextureRect.new()
 	_view_home_logo.name = "OfficialLogo"
 	_view_home_logo.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -888,10 +912,10 @@ func _build_home_view() -> void:
 	_view_home_logo.anchor_right = 0.5
 	_view_home_logo.anchor_top = 0.0
 	_view_home_logo.anchor_bottom = 0.0
-	_view_home_logo.offset_left = -252.0
-	_view_home_logo.offset_right = 252.0
-	_view_home_logo.offset_top = 2.0
-	_view_home_logo.offset_bottom = 286.0
+	_view_home_logo.offset_left = -132.0
+	_view_home_logo.offset_right = 132.0
+	_view_home_logo.offset_top = 14.0
+	_view_home_logo.offset_bottom = 130.0
 	_view_home_root.add_child(_view_home_logo)
 
 	# 2. Left Edge Glossy 3D Action Column
@@ -1012,7 +1036,7 @@ func _build_home_view() -> void:
 	stats_pill.add_theme_stylebox_override("panel", UiTheme.make_gloss_pill_style(
 		UiTheme.FROSTED_PILL_BG,
 		UiTheme.GOLD_BRIGHT,
-		Color(0.02, 0.10, 0.28, 0.48),
+		Color(0.02, 0.10, 0.28, 0.42),
 		28,
 		2,
 		3.0,
@@ -1037,14 +1061,14 @@ func _build_home_view() -> void:
 
 	_lbl_home_title = Label.new()
 	_lbl_home_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	UiTheme.style_label(_lbl_home_title, 19, UiTheme.TEXT_GOLD, true, UiTheme.ROYAL_BLUE_DEEP, 3)
+	UiTheme.apply_text_style(_lbl_home_title, "subheading", _is_ar(), UiTheme.TEXT_GOLD, UiTheme.ROYAL_BLUE_DEEP, 0)
 	stats_row.add_child(_lbl_home_title)
 
 	stats_row.add_child(_make_icon_rect("res://assets/icons/ico_star.png", Vector2(24.0, 24.0)))
 
 	_lbl_home_stats = Label.new()
 	_lbl_home_stats.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	UiTheme.style_label(_lbl_home_stats, 19, UiTheme.TEXT_WHITE, true, UiTheme.ROYAL_BLUE_DEEP, 3)
+	UiTheme.apply_text_style(_lbl_home_stats, "body", _is_ar(), UiTheme.TEXT_WHITE, UiTheme.ROYAL_BLUE_DEEP, 0)
 	stats_row.add_child(_lbl_home_stats)
 
 	var xp_row := HBoxContainer.new()
@@ -1055,7 +1079,8 @@ func _build_home_view() -> void:
 
 	_lbl_home_xp = Label.new()
 	_lbl_home_xp.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	UiTheme.style_label(_lbl_home_xp, 15, UiTheme.TEXT_MUTED, true, UiTheme.ROYAL_BLUE_DEEP, 2)
+	UiTheme.apply_text_style(_lbl_home_xp, "numeric", _is_ar(), UiTheme.TEXT_MUTED, UiTheme.ROYAL_BLUE_DEEP, 0)
+	_lbl_home_xp.add_theme_font_size_override("font_size", 15)
 	xp_row.add_child(_lbl_home_xp)
 
 	_home_xp_bar = ProgressBar.new()
@@ -1074,21 +1099,20 @@ func _build_home_view() -> void:
 	_btn_kingdom_banner = Button.new()
 	_btn_kingdom_banner.name = "BtnKingdom3DBanner"
 	_btn_kingdom_banner.custom_minimum_size = Vector2(740.0, 96.0)
-	UiTheme.apply_3d_button(_btn_kingdom_banner, UiTheme.ROYAL_BLUE, UiTheme.GOLD_BRIGHT, 24, 48, 22, 10, 4)
+	UiTheme.apply_3d_button(_btn_kingdom_banner, UiTheme.ROYAL_BLUE, UiTheme.GOLD_BRIGHT, 22, 48, 22, 10, 2, _is_ar())
 	_btn_kingdom_banner.pressed.connect(func() -> void:
 		_play_sfx("ui_tap")
 		open_tab("nav_kingdom")
 	)
 	_btn_kingdom_banner.button_down.connect(func() -> void:
-		_btn_kingdom_banner.pivot_offset = _btn_kingdom_banner.size * 0.5
-		_btn_kingdom_banner.scale = Vector2(0.96, 0.96)
+		_animate_press_down(_btn_kingdom_banner)
 	)
 	_btn_kingdom_banner.button_up.connect(func() -> void:
-		_btn_kingdom_banner.scale = Vector2.ONE
+		_animate_press_up(_btn_kingdom_banner)
 	)
 	king_center.add_child(_btn_kingdom_banner)
 
-	UiTheme.add_top_gloss(_btn_kingdom_banner, 0.44, 42, 0.22, 18.0, 5.0)
+	UiTheme.add_top_gloss(_btn_kingdom_banner, 0.44, 42, 0.20, 18.0, 5.0)
 
 	var king_content := HBoxContainer.new()
 	king_content.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1099,7 +1123,7 @@ func _build_home_view() -> void:
 	king_content.add_theme_constant_override("separation", 18)
 	_btn_kingdom_banner.add_child(king_content)
 
-	king_content.add_child(_make_icon_rect("res://assets/icons/nav_kingdom.png", Vector2(70.0, 70.0)))
+	king_content.add_child(_make_icon_rect("res://assets/icons/nav_kingdom.png", Vector2(68.0, 68.0)))
 
 	var king_text_v := VBoxContainer.new()
 	king_text_v.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1110,30 +1134,31 @@ func _build_home_view() -> void:
 	_lbl_kingdom_banner_title = Label.new()
 	_lbl_kingdom_banner_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_lbl_kingdom_banner_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	UiTheme.style_label(_lbl_kingdom_banner_title, 27, UiTheme.GOLD_BRIGHT, true, UiTheme.ROYAL_BLUE_DEEP, 0)
+	UiTheme.apply_text_style(_lbl_kingdom_banner_title, "heading", _is_ar(), UiTheme.GOLD_BRIGHT, UiTheme.ROYAL_BLUE_DEEP, 0)
 	king_text_v.add_child(_lbl_kingdom_banner_title)
 
 	_lbl_kingdom_banner_sub = Label.new()
 	_lbl_kingdom_banner_sub.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_lbl_kingdom_banner_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	UiTheme.style_label(_lbl_kingdom_banner_sub, 19, UiTheme.TEXT_WHITE, true, UiTheme.ROYAL_BLUE_DEEP, 0)
+	UiTheme.apply_text_style(_lbl_kingdom_banner_sub, "body", _is_ar(), UiTheme.TEXT_WHITE, UiTheme.ROYAL_BLUE_DEEP, 0)
 	king_text_v.add_child(_lbl_kingdom_banner_sub)
 
-	# 4c. Giant Premium 3D Glossy Emerald Play Pill
+	# 4c. Calm, Premium Static 3D Glossy Emerald Play Pill
 	var play_center := CenterContainer.new()
 	play_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bottom_zone.add_child(play_center)
 
 	_btn_play = Button.new()
 	_btn_play.name = "BtnPlayLevel"
-	_btn_play.custom_minimum_size = Vector2(700.0, 114.0)
+	_btn_play.custom_minimum_size = Vector2(700.0, 110.0)
+	_btn_play.scale = Vector2.ONE
 	var play_normal := UiTheme.make_gloss_pill_style(
 		UiTheme.EMERALD,
 		UiTheme.GOLD_BRIGHT,
 		UiTheme.EMERALD_DARK,
-		57,
-		4,
-		8.0,
+		55,
+		2,
+		6.0,
 		28,
 		14
 	)
@@ -1141,9 +1166,9 @@ func _build_home_view() -> void:
 		UiTheme.EMERALD_BRIGHT,
 		UiTheme.GOLD_BRIGHT,
 		UiTheme.EMERALD_DARK,
-		57,
-		4,
-		8.0,
+		55,
+		2,
+		6.0,
 		28,
 		14
 	)
@@ -1151,9 +1176,9 @@ func _build_home_view() -> void:
 		UiTheme.EMERALD.darkened(0.08),
 		UiTheme.GOLD_BRIGHT,
 		UiTheme.EMERALD_DARK,
-		57,
-		4,
-		3.0,
+		55,
+		2,
+		2.0,
 		28,
 		14
 	)
@@ -1166,34 +1191,24 @@ func _build_home_view() -> void:
 		launch_arena(-1)
 	)
 	_btn_play.button_down.connect(func() -> void:
-		_btn_play.pivot_offset = _btn_play.size * 0.5
-		_btn_play.scale = Vector2(0.95, 0.95)
+		_animate_press_down(_btn_play)
 	)
 	_btn_play.button_up.connect(func() -> void:
-		_btn_play.scale = Vector2.ONE
+		_animate_press_up(_btn_play)
 	)
 	play_center.add_child(_btn_play)
 
-	# Upper specular sheen inside Play pill
-	UiTheme.add_top_gloss(_btn_play, 0.46, 48, 0.28, 22.0, 6.0)
+	# Subtle upper specular sheen inside Play pill
+	UiTheme.add_top_gloss(_btn_play, 0.46, 46, 0.22, 22.0, 6.0)
 
-	# Crisp Black-weight pure-white text drawn ABOVE sheen
+	# Crisp display-weight pure-white text drawn ABOVE sheen (never distorted 900)
 	_lbl_play_text = Label.new()
 	_lbl_play_text.name = "LblPlayText"
 	_lbl_play_text.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_lbl_play_text.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_lbl_play_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_lbl_play_text.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_lbl_play_text.add_theme_font_size_override("font_size", 46)
-	_lbl_play_text.add_theme_color_override("font_color", UiTheme.TEXT_WHITE)
-	_lbl_play_text.add_theme_color_override("font_shadow_color", Color(0.02, 0.30, 0.12, 0.90))
-	_lbl_play_text.add_theme_constant_override("shadow_offset_x", 0)
-	_lbl_play_text.add_theme_constant_override("shadow_offset_y", 4)
-	_lbl_play_text.add_theme_constant_override("shadow_outline_size", 8)
-	_lbl_play_text.add_theme_constant_override("outline_size", 0)
-	var play_font: Font = UiTheme.get_cairo_bold(900)
-	if play_font != null:
-		_lbl_play_text.add_theme_font_override("font", play_font)
+	UiTheme.apply_text_style(_lbl_play_text, "display", _is_ar(), UiTheme.TEXT_WHITE, Color(0.02, 0.30, 0.12, 0.85), 0)
 	_btn_play.add_child(_lbl_play_text)
 
 
@@ -1220,7 +1235,8 @@ func _build_collection_view() -> void:
 
 
 func _make_banner_card(img_path: String, title: String, subtitle: String, height: float = 235.0, icon_path: String = "", top_crop: bool = false) -> PanelContainer:
-	var frame := UiTheme.make_clipped_image(img_path, Vector2(0.0, height), 28, UiTheme.GOLD_BRIGHT, 4, TextureRect.STRETCH_KEEP_ASPECT_COVERED)
+	var is_ar: bool = _is_ar()
+	var frame := UiTheme.make_clipped_image(img_path, Vector2(0.0, height), 26, UiTheme.GOLD_BRIGHT, 2, TextureRect.STRETCH_KEEP_ASPECT_COVERED)
 	frame.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 
 	var clip: Panel = frame.get_child(0) as Panel
@@ -1261,7 +1277,7 @@ func _make_banner_card(img_path: String, title: String, subtitle: String, height
 		clip.add_child(overlay_row)
 
 		if not icon_path.is_empty():
-			overlay_row.add_child(_make_icon_rect(icon_path, Vector2(68.0, 68.0)))
+			overlay_row.add_child(_make_icon_rect(icon_path, Vector2(64.0, 64.0)))
 
 		var tv := VBoxContainer.new()
 		tv.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1273,14 +1289,14 @@ func _make_banner_card(img_path: String, title: String, subtitle: String, height
 		var t_lbl := Label.new()
 		t_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		t_lbl.text = title
-		UiTheme.style_label(t_lbl, 31, UiTheme.TEXT_GOLD, true, UiTheme.ROYAL_BLUE_DEEP, 0)
+		UiTheme.apply_text_style(t_lbl, "heading", is_ar, UiTheme.TEXT_GOLD, UiTheme.ROYAL_BLUE_DEEP, 0)
 		tv.add_child(t_lbl)
 
 		if not subtitle.is_empty():
 			var s_lbl := Label.new()
 			s_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			s_lbl.text = subtitle
-			UiTheme.style_label(s_lbl, 20, UiTheme.TEXT_WHITE, true, UiTheme.ROYAL_BLUE_DEEP, 0)
+			UiTheme.apply_text_style(s_lbl, "body", is_ar, UiTheme.TEXT_WHITE, UiTheme.ROYAL_BLUE_DEEP, 0)
 			tv.add_child(s_lbl)
 
 	return frame
@@ -1300,7 +1316,7 @@ func _build_modals() -> void:
 	# Refill Hearts Modal
 	_refill_modal = PanelContainer.new()
 	_refill_modal.custom_minimum_size = Vector2(580.0, 0.0)
-	_refill_modal.add_theme_stylebox_override("panel", UiTheme.make_panel_style(UiTheme.CARD_BG, UiTheme.GOLD_BRIGHT, 30, 4, 28, 28))
+	_refill_modal.add_theme_stylebox_override("panel", UiTheme.make_panel_style(UiTheme.CARD_BG, UiTheme.GOLD_BRIGHT, 28, 2, 28, 28))
 	_refill_modal.visible = false
 	center.add_child(_refill_modal)
 
@@ -1310,17 +1326,17 @@ func _build_modals() -> void:
 
 	var rf_ico_center := CenterContainer.new()
 	rf_vbox.add_child(rf_ico_center)
-	rf_ico_center.add_child(_make_icon_rect("res://assets/icons/ico_heart.png", Vector2(96.0, 96.0)))
+	rf_ico_center.add_child(_make_icon_rect("res://assets/icons/ico_heart.png", Vector2(88.0, 88.0)))
 
 	_lbl_refill_msg = Label.new()
 	_lbl_refill_msg.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_lbl_refill_msg.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	UiTheme.style_label(_lbl_refill_msg, 26, UiTheme.TEXT_WHITE, true)
+	UiTheme.apply_text_style(_lbl_refill_msg, "heading", _is_ar(), UiTheme.TEXT_WHITE, UiTheme.ROYAL_BLUE_DEEP, 0)
 	rf_vbox.add_child(_lbl_refill_msg)
 
 	_btn_refill_confirm = Button.new()
-	_btn_refill_confirm.custom_minimum_size = Vector2(0.0, 78.0)
-	UiTheme.apply_3d_button(_btn_refill_confirm, UiTheme.EMERALD, UiTheme.GOLD_BRIGHT, 24, 26, 20, 10, 3)
+	_btn_refill_confirm.custom_minimum_size = Vector2(0.0, 74.0)
+	UiTheme.apply_3d_button(_btn_refill_confirm, UiTheme.EMERALD, UiTheme.GOLD_BRIGHT, 22, 22, 20, 10, 2, _is_ar())
 	_btn_refill_confirm.pressed.connect(func() -> void:
 		var gs: Node = _gs()
 		if gs != null and gs.call("refill_hearts_with_gold", 250):
@@ -1333,30 +1349,36 @@ func _build_modals() -> void:
 	rf_vbox.add_child(_btn_refill_confirm)
 
 	_btn_refill_close = Button.new()
-	_btn_refill_close.custom_minimum_size = Vector2(0.0, 64.0)
-	UiTheme.apply_3d_button(_btn_refill_close, UiTheme.ROYAL_BLUE, UiTheme.GOLD_BRIGHT, 22, 22, 20, 10, 3)
+	_btn_refill_close.custom_minimum_size = Vector2(0.0, 62.0)
+	UiTheme.apply_3d_button(_btn_refill_close, UiTheme.ROYAL_BLUE, UiTheme.GOLD_BRIGHT, 22, 20, 20, 10, 2, _is_ar())
 	_btn_refill_close.pressed.connect(_close_modals)
 	rf_vbox.add_child(_btn_refill_close)
 
 	# Settings Modal
 	_settings_modal = PanelContainer.new()
-	_settings_modal.custom_minimum_size = Vector2(580.0, 0.0)
-	_settings_modal.add_theme_stylebox_override("panel", UiTheme.make_panel_style(UiTheme.CARD_BG, UiTheme.GOLD_BRIGHT, 30, 4, 28, 28))
+	_settings_modal.custom_minimum_size = Vector2(620.0, 0.0)
+	_settings_modal.add_theme_stylebox_override("panel", UiTheme.make_panel_style(UiTheme.CARD_BG, UiTheme.GOLD_BRIGHT, 28, 2, 28, 26))
 	_settings_modal.visible = false
 	center.add_child(_settings_modal)
 
 	var st_vbox := VBoxContainer.new()
-	st_vbox.add_theme_constant_override("separation", 18)
+	st_vbox.add_theme_constant_override("separation", 14)
 	_settings_modal.add_child(st_vbox)
 
 	_lbl_settings_title = Label.new()
 	_lbl_settings_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	UiTheme.style_label(_lbl_settings_title, 34, UiTheme.TEXT_GOLD, true)
+	UiTheme.apply_text_style(_lbl_settings_title, "heading", _is_ar(), UiTheme.TEXT_GOLD, UiTheme.ROYAL_BLUE_DEEP, 0)
 	st_vbox.add_child(_lbl_settings_title)
 
+	# Audio section
+	_lbl_settings_audio = Label.new()
+	UiTheme.apply_text_style(_lbl_settings_audio, "subheading", _is_ar(), UiTheme.TEXT_MUTED, UiTheme.ROYAL_BLUE_DEEP, 0)
+	st_vbox.add_child(_lbl_settings_audio)
+
 	_btn_sound_toggle = Button.new()
-	_btn_sound_toggle.custom_minimum_size = Vector2(0.0, 74.0)
-	UiTheme.apply_3d_button(_btn_sound_toggle, UiTheme.ROYAL_BLUE, UiTheme.GOLD_BRIGHT, 24, 24, 20, 10, 3)
+	_btn_sound_toggle.name = "BtnSoundToggle"
+	_btn_sound_toggle.custom_minimum_size = Vector2(0.0, 66.0)
+	UiTheme.apply_3d_button(_btn_sound_toggle, UiTheme.ROYAL_BLUE, UiTheme.GOLD_BRIGHT, 20, 20, 18, 10, 2, _is_ar())
 	_btn_sound_toggle.pressed.connect(func() -> void:
 		var gs: Node = _gs()
 		if gs != null:
@@ -1368,35 +1390,90 @@ func _build_modals() -> void:
 	)
 	st_vbox.add_child(_btn_sound_toggle)
 
+	# Language section
+	_lbl_settings_lang = Label.new()
+	UiTheme.apply_text_style(_lbl_settings_lang, "subheading", _is_ar(), UiTheme.TEXT_MUTED, UiTheme.ROYAL_BLUE_DEEP, 0)
+	st_vbox.add_child(_lbl_settings_lang)
+
 	var lang_row := HBoxContainer.new()
 	lang_row.add_theme_constant_override("separation", 12)
 	st_vbox.add_child(lang_row)
 
 	_btn_modal_lang_ar = Button.new()
+	_btn_modal_lang_ar.name = "BtnModalLangAR"
 	_btn_modal_lang_ar.text = "العربية (RTL)"
 	_btn_modal_lang_ar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_btn_modal_lang_ar.custom_minimum_size = Vector2(0.0, 68.0)
-	UiTheme.apply_3d_button(_btn_modal_lang_ar, UiTheme.ROYAL_BLUE_DARK, UiTheme.GOLD_BRIGHT, 22, 22, 16, 10, 3)
+	_btn_modal_lang_ar.custom_minimum_size = Vector2(0.0, 62.0)
+	UiTheme.apply_3d_button(_btn_modal_lang_ar, UiTheme.ROYAL_BLUE_DARK, UiTheme.GOLD_BRIGHT, 20, 18, 14, 10, 2, true)
 	_btn_modal_lang_ar.pressed.connect(func() -> void:
+		_play_sfx("ui_tap")
 		set_language("ar")
 		_refresh_settings_modal()
 	)
 	lang_row.add_child(_btn_modal_lang_ar)
 
 	_btn_modal_lang_en = Button.new()
+	_btn_modal_lang_en.name = "BtnModalLangEN"
 	_btn_modal_lang_en.text = "English (LTR)"
 	_btn_modal_lang_en.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_btn_modal_lang_en.custom_minimum_size = Vector2(0.0, 68.0)
-	UiTheme.apply_3d_button(_btn_modal_lang_en, UiTheme.ROYAL_BLUE_DARK, UiTheme.GOLD_BRIGHT, 22, 22, 16, 10, 3)
+	_btn_modal_lang_en.custom_minimum_size = Vector2(0.0, 62.0)
+	UiTheme.apply_3d_button(_btn_modal_lang_en, UiTheme.ROYAL_BLUE_DARK, UiTheme.GOLD_BRIGHT, 20, 18, 14, 10, 2, false)
 	_btn_modal_lang_en.pressed.connect(func() -> void:
+		_play_sfx("ui_tap")
 		set_language("en")
 		_refresh_settings_modal()
 	)
 	lang_row.add_child(_btn_modal_lang_en)
 
+	# Quality Profile segmented selector
+	_lbl_quality_title = Label.new()
+	UiTheme.apply_text_style(_lbl_quality_title, "subheading", _is_ar(), UiTheme.TEXT_MUTED, UiTheme.ROYAL_BLUE_DEEP, 0)
+	st_vbox.add_child(_lbl_quality_title)
+
+	var quality_row := HBoxContainer.new()
+	quality_row.name = "QualityProfileRow"
+	quality_row.add_theme_constant_override("separation", 10)
+	st_vbox.add_child(quality_row)
+
+	_quality_buttons.clear()
+	for prof_var in ["performance", "balanced", "quality"]:
+		var prof: String = str(prof_var)
+		var qbtn := Button.new()
+		qbtn.name = "BtnQuality_" + prof
+		qbtn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		qbtn.custom_minimum_size = Vector2(0.0, 58.0)
+		qbtn.pressed.connect(func() -> void:
+			_play_sfx("ui_tap")
+			var gs: Node = _gs()
+			if gs != null and gs.has_method("set_quality_profile"):
+				gs.call("set_quality_profile", prof)
+			_refresh_settings_modal()
+		)
+		quality_row.add_child(qbtn)
+		_quality_buttons[prof] = qbtn
+
+	# Reduce Motion toggle
+	_btn_reduce_motion = Button.new()
+	_btn_reduce_motion.name = "BtnReduceMotion"
+	_btn_reduce_motion.custom_minimum_size = Vector2(0.0, 62.0)
+	_btn_reduce_motion.pressed.connect(func() -> void:
+		_play_sfx("ui_tap")
+		var gs: Node = _gs()
+		if gs != null and gs.has_method("get_reduce_motion") and gs.has_method("set_reduce_motion"):
+			var cur: bool = bool(gs.call("get_reduce_motion"))
+			gs.call("set_reduce_motion", not cur)
+		_refresh_settings_modal()
+	)
+	st_vbox.add_child(_btn_reduce_motion)
+
+	var close_spacer := Control.new()
+	close_spacer.custom_minimum_size = Vector2(0.0, 4.0)
+	st_vbox.add_child(close_spacer)
+
 	_btn_settings_close = Button.new()
-	_btn_settings_close.custom_minimum_size = Vector2(0.0, 68.0)
-	UiTheme.apply_3d_button(_btn_settings_close, UiTheme.EMERALD, UiTheme.GOLD_BRIGHT, 24, 24, 20, 10, 3)
+	_btn_settings_close.name = "BtnSettingsClose"
+	_btn_settings_close.custom_minimum_size = Vector2(0.0, 64.0)
+	UiTheme.apply_3d_button(_btn_settings_close, UiTheme.ROYAL_BLUE, UiTheme.GOLD_BRIGHT, 22, 20, 20, 10, 2, _is_ar())
 	_btn_settings_close.pressed.connect(_close_modals)
 	st_vbox.add_child(_btn_settings_close)
 
@@ -1420,16 +1497,17 @@ func _build_splash_overlay() -> void:
 	art_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	_splash_overlay.add_child(art_rect)
 
-	# Place official EGYSMASH logo cleanly inside the top royal-blue hieroglyphic banner slot
-	var logo := _make_icon_rect(LOGO_PATH, Vector2(560.0, 314.0))
+	# Clean balanced 320x140 EGYSMASH logo inside the top banner slot
+	var logo := _make_icon_rect(LOGO_PATH, Vector2(320.0, 140.0))
+	logo.name = "SplashLogo"
 	logo.anchor_left = 0.5
 	logo.anchor_right = 0.5
 	logo.anchor_top = 0.0
 	logo.anchor_bottom = 0.0
-	logo.offset_left = -280.0
-	logo.offset_right = 280.0
-	logo.offset_top = 74.0
-	logo.offset_bottom = 388.0
+	logo.offset_left = -160.0
+	logo.offset_right = 160.0
+	logo.offset_top = 56.0
+	logo.offset_bottom = 196.0
 	_splash_overlay.add_child(logo)
 
 	var btn_skip := Button.new()
@@ -1438,11 +1516,11 @@ func _build_splash_overlay() -> void:
 	btn_skip.anchor_right = 0.5
 	btn_skip.anchor_top = 1.0
 	btn_skip.anchor_bottom = 1.0
-	btn_skip.offset_left = -220.0
-	btn_skip.offset_right = 220.0
-	btn_skip.offset_top = -170.0
-	btn_skip.offset_bottom = -78.0
-	UiTheme.apply_3d_button(btn_skip, UiTheme.EMERALD, UiTheme.GOLD_BRIGHT, 30, 46, 28, 12, 4)
+	btn_skip.offset_left = -200.0
+	btn_skip.offset_right = 200.0
+	btn_skip.offset_top = -162.0
+	btn_skip.offset_bottom = -82.0
+	UiTheme.apply_3d_button(btn_skip, UiTheme.EMERALD, UiTheme.GOLD_BRIGHT, 22, 40, 28, 12, 2, _is_ar())
 	btn_skip.pressed.connect(skip_splash)
 	_splash_overlay.add_child(btn_skip)
 
@@ -1539,13 +1617,15 @@ func set_language(lang: String) -> void:
 
 
 func _apply_language_direction() -> void:
-	UiTheme.apply_rtl_layout(_shell_chrome, _is_ar())
+	var is_ar: bool = _is_ar()
+	theme = UiTheme.build_app_theme(is_ar)
+	UiTheme.apply_rtl_layout(_shell_chrome, is_ar)
 	if _view_home_root != null:
 		_view_home_root.layout_direction = Control.LAYOUT_DIRECTION_LTR
 	if _refill_modal != null:
-		UiTheme.apply_rtl_layout(_refill_modal, _is_ar())
+		UiTheme.apply_rtl_layout(_refill_modal, is_ar)
 	if _settings_modal != null:
-		UiTheme.apply_rtl_layout(_settings_modal, _is_ar())
+		UiTheme.apply_rtl_layout(_settings_modal, is_ar)
 
 
 func _on_game_state_changed() -> void:
@@ -1570,6 +1650,7 @@ func refresh_all() -> void:
 
 func _refresh_top_bar() -> void:
 	var gs: Node = _gs()
+	var is_ar: bool = _is_ar()
 	var hearts: int = int(gs.get("hearts")) if gs != null else 5
 	var max_hearts: int = 5
 	var gems: int = int(gs.get("gems")) if gs != null else 45
@@ -1583,12 +1664,16 @@ func _refresh_top_bar() -> void:
 			var mins: int = rem / 60
 			var secs: int = rem % 60
 			_lbl_hearts.text = "%d/%d %02d:%02d" % [hearts, max_hearts, mins, secs]
+		UiTheme.apply_text_style(_lbl_hearts, "currency", is_ar, UiTheme.TEXT_WHITE, UiTheme.RUBY_DARK, 0)
 	if _lbl_gems != null:
 		_lbl_gems.text = UiTheme.format_int(gems)
+		UiTheme.apply_text_style(_lbl_gems, "currency", is_ar, UiTheme.TEXT_WHITE, UiTheme.ROYAL_BLUE_DEEP, 0)
 	if _lbl_gold != null:
 		_lbl_gold.text = UiTheme.format_int(gold)
+		UiTheme.apply_text_style(_lbl_gold, "currency", is_ar, UiTheme.TEXT_WHITE, UiTheme.ROYAL_BLUE_DEEP, 0)
 	if _btn_lang != null:
 		_btn_lang.text = _tr("lang_btn")
+		UiTheme.apply_3d_button(_btn_lang, UiTheme.AMETHYST, UiTheme.GOLD_BRIGHT, 18, 18, 10, 6, 2, not is_ar)
 	if _btn_arena_back != null:
 		_btn_arena_back.text = _tr("back_home")
 	if _avatar_tex != null and gs != null:
@@ -1599,6 +1684,7 @@ func _refresh_top_bar() -> void:
 
 
 func _refresh_badges() -> void:
+	var is_ar: bool = _is_ar()
 	var rewards_ready: bool = _has_claimable_season_tier() or _has_claimable_mission()
 	var season_ready: bool = _has_claimable_season_tier()
 	var wheel_ready: bool = _can_spin_wheel()
@@ -1612,7 +1698,8 @@ func _refresh_badges() -> void:
 		var entry: Dictionary = entry_var as Dictionary
 		var lbl: Label = entry.get("lbl", null) as Label
 		if lbl != null:
-			lbl.text = str(entry["label_ar"] if _is_ar() else entry["label_en"])
+			lbl.text = str(entry["label_ar"] if is_ar else entry["label_en"])
+			UiTheme.apply_text_style(lbl, "caption", is_ar, UiTheme.TEXT_WHITE, UiTheme.ROYAL_BLUE_DEEP, 0)
 		var notif: PanelContainer = entry.get("notif", null) as PanelContainer
 		if notif != null:
 			var btype: String = str(entry.get("badge_type", ""))
@@ -1625,6 +1712,8 @@ func _refresh_badges() -> void:
 
 
 func _refresh_nav_styles() -> void:
+	var is_ar: bool = _is_ar()
+	var f: Font = UiTheme.get_font("ar" if is_ar else "en", 700)
 	for tab_id_var in _nav_buttons.keys():
 		var tab_id: String = str(tab_id_var)
 		var btn: Button = _nav_buttons[tab_id] as Button
@@ -1632,45 +1721,44 @@ func _refresh_nav_styles() -> void:
 			continue
 		btn.text = _tr(tab_id)
 		var active: bool = (tab_id == _active_tab)
-		var f: Font = UiTheme.get_cairo_bold(800)
 		if f != null:
 			btn.add_theme_font_override("font", f)
 
 		if active:
 			btn.size_flags_vertical = Control.SIZE_EXPAND_FILL
 			btn.custom_minimum_size = Vector2(128.0, 146.0)
-			btn.add_theme_constant_override("icon_max_width", 70)
+			btn.add_theme_constant_override("icon_max_width", 68)
 			var act_sb := StyleBoxFlat.new()
 			act_sb.bg_color = UiTheme.SKY_DOCK_ACTIVE
 			act_sb.border_color = Color(1.0, 0.96, 0.78)
-			act_sb.border_width_left = 3
-			act_sb.border_width_top = 4
-			act_sb.border_width_right = 3
-			act_sb.border_width_bottom = 3
-			act_sb.corner_radius_top_left = 34
-			act_sb.corner_radius_top_right = 34
+			act_sb.border_width_left = 2
+			act_sb.border_width_top = 2
+			act_sb.border_width_right = 2
+			act_sb.border_width_bottom = 2
+			act_sb.corner_radius_top_left = 30
+			act_sb.corner_radius_top_right = 30
 			act_sb.corner_radius_bottom_left = 18
 			act_sb.corner_radius_bottom_right = 18
 			act_sb.content_margin_left = 4
 			act_sb.content_margin_right = 4
 			act_sb.content_margin_top = 6
 			act_sb.content_margin_bottom = 6
-			act_sb.shadow_color = Color(0.22, 0.78, 1.0, 0.48)
-			act_sb.shadow_size = 10
+			act_sb.shadow_color = Color(0.22, 0.78, 1.0, 0.36)
+			act_sb.shadow_size = 8
 			act_sb.shadow_offset = Vector2(0.0, -2.0)
 			act_sb.anti_aliasing = true
 			btn.add_theme_stylebox_override("normal", act_sb)
 			btn.add_theme_stylebox_override("hover", act_sb)
 			btn.add_theme_stylebox_override("pressed", act_sb)
 			btn.add_theme_stylebox_override("focus", act_sb)
-			btn.add_theme_font_size_override("font_size", 22)
+			btn.add_theme_font_size_override("font_size", 20)
 		else:
 			btn.size_flags_vertical = Control.SIZE_SHRINK_END
 			btn.custom_minimum_size = Vector2(120.0, 124.0)
-			btn.add_theme_constant_override("icon_max_width", 58)
+			btn.add_theme_constant_override("icon_max_width", 56)
 			var idle_sb := StyleBoxFlat.new()
-			idle_sb.bg_color = Color(0.05, 0.40, 0.78, 0.22)
-			idle_sb.border_color = Color(0.75, 0.92, 1.0, 0.28)
+			idle_sb.bg_color = Color(0.05, 0.40, 0.78, 0.20)
+			idle_sb.border_color = Color(0.75, 0.92, 1.0, 0.24)
 			idle_sb.border_width_left = 1
 			idle_sb.border_width_right = 1
 			idle_sb.corner_radius_top_left = 20
@@ -1683,12 +1771,12 @@ func _refresh_nav_styles() -> void:
 			idle_sb.content_margin_bottom = 6
 			idle_sb.anti_aliasing = true
 			var hover_sb := idle_sb.duplicate() as StyleBoxFlat
-			hover_sb.bg_color = Color(0.16, 0.58, 0.96, 0.48)
+			hover_sb.bg_color = Color(0.16, 0.58, 0.96, 0.42)
 			btn.add_theme_stylebox_override("normal", idle_sb)
 			btn.add_theme_stylebox_override("hover", hover_sb)
 			btn.add_theme_stylebox_override("pressed", hover_sb)
 			btn.add_theme_stylebox_override("focus", hover_sb)
-			btn.add_theme_font_size_override("font_size", 20)
+			btn.add_theme_font_size_override("font_size", 18)
 
 		btn.add_theme_color_override("font_color", UiTheme.TEXT_WHITE)
 		btn.add_theme_color_override("font_hover_color", UiTheme.TEXT_WHITE)
@@ -1713,6 +1801,7 @@ func _refresh_active_view() -> void:
 
 func _refresh_home_view() -> void:
 	var gs: Node = _gs()
+	var is_ar: bool = _is_ar()
 	var current_lv: int = int(gs.get("current_level")) if gs != null else 1
 	var season_xp: int = int(gs.get("season_xp")) if gs != null else 0
 	var stars_dict: Dictionary = gs.get("level_stars") as Dictionary if gs != null and typeof(gs.get("level_stars")) == TYPE_DICTIONARY else {}
@@ -1727,14 +1816,16 @@ func _refresh_home_view() -> void:
 		_home_hero_portrait.texture = UiTheme.load_icon(portrait_path)
 
 	if _lbl_home_title != null:
-		var skin_name: String = str(skin_entry.get("name_ar" if _is_ar() else "name_en", "EGYSMASH"))
+		var skin_name: String = str(skin_entry.get("name_ar" if is_ar else "name_en", "EGYSMASH"))
 		_lbl_home_title.text = skin_name
+		UiTheme.apply_text_style(_lbl_home_title, "subheading", is_ar, UiTheme.TEXT_GOLD, UiTheme.ROYAL_BLUE_DEEP, 0)
 
 	if _lbl_home_stats != null:
-		if _is_ar():
+		if is_ar:
 			_lbl_home_stats.text = "الدور %d  •  النجوم %d  •  الموسم 1" % [current_lv, total_stars]
 		else:
 			_lbl_home_stats.text = "Level %d  •  Stars %d  •  Season 1" % [current_lv, total_stars]
+		UiTheme.apply_text_style(_lbl_home_stats, "body", is_ar, UiTheme.TEXT_WHITE, UiTheme.ROYAL_BLUE_DEEP, 0)
 
 	var season_dict: Dictionary = _catalog.get("season", {}) as Dictionary
 	var max_xp: int = maxi(100, int(season_dict.get("max_xp", 600)))
@@ -1743,14 +1834,19 @@ func _refresh_home_view() -> void:
 		_home_xp_bar.value = clampf(float(season_xp), 0.0, float(max_xp))
 	if _lbl_home_xp != null:
 		_lbl_home_xp.text = "%d / %d XP" % [season_xp, max_xp]
+		UiTheme.apply_text_style(_lbl_home_xp, "numeric", is_ar, UiTheme.TEXT_MUTED, UiTheme.ROYAL_BLUE_DEEP, 0)
+		_lbl_home_xp.add_theme_font_size_override("font_size", 15)
 
 	if _lbl_kingdom_banner_title != null:
-		_lbl_kingdom_banner_title.text = "مملكة إيجي سماش 3D" if _is_ar() else "EGYSMASH Kingdom 3D"
+		_lbl_kingdom_banner_title.text = "مملكة إيجي سماش 3D" if is_ar else "EGYSMASH Kingdom 3D"
+		UiTheme.apply_text_style(_lbl_kingdom_banner_title, "heading", is_ar, UiTheme.GOLD_BRIGHT, UiTheme.ROYAL_BLUE_DEEP, 0)
 	if _lbl_kingdom_banner_sub != null:
-		_lbl_kingdom_banner_sub.text = "استكشف المدينة وابنِ مملكتك" if _is_ar() else "Explore the city & build your kingdom"
+		_lbl_kingdom_banner_sub.text = "استكشف المدينة وابنِ مملكتك" if is_ar else "Explore the city & build your kingdom"
+		UiTheme.apply_text_style(_lbl_kingdom_banner_sub, "body", is_ar, UiTheme.TEXT_WHITE, UiTheme.ROYAL_BLUE_DEEP, 0)
 
 	if _lbl_play_text != null:
 		_lbl_play_text.text = _tr("play_level") % current_lv
+		UiTheme.apply_text_style(_lbl_play_text, "display", is_ar, UiTheme.TEXT_WHITE, Color(0.02, 0.30, 0.12, 0.85), 0)
 	if _btn_play != null:
 		_btn_play.tooltip_text = _tr("play_level") % current_lv
 
@@ -1763,6 +1859,7 @@ func _clear_children(container: Node) -> void:
 func _rebuild_rewards_view() -> void:
 	_clear_children(_view_rewards_content)
 	var gs: Node = _gs()
+	var is_ar: bool = _is_ar()
 	var season_xp: int = int(gs.get("season_xp")) if gs != null else 0
 	var claimed_tiers: Array = gs.get("claimed_season_tiers") as Array if gs != null and typeof(gs.get("claimed_season_tiers")) == TYPE_ARRAY else []
 	var claimed_missions: Array = gs.get("claimed_missions") as Array if gs != null and typeof(gs.get("claimed_missions")) == TYPE_ARRAY else []
@@ -1771,7 +1868,7 @@ func _rebuild_rewards_view() -> void:
 
 	var season_dict: Dictionary = _catalog.get("season", {}) as Dictionary
 	var max_xp: int = maxi(100, int(season_dict.get("max_xp", 600)))
-	var s_title_str: String = str(season_dict.get("title_ar" if _is_ar() else "title_en", _tr("season_title")))
+	var s_title_str: String = str(season_dict.get("title_ar" if is_ar else "title_en", _tr("season_title")))
 
 	# Sunlit Illustrated Rewards Banner Card
 	_view_rewards_content.add_child(_make_banner_card(
@@ -1784,7 +1881,7 @@ func _rebuild_rewards_view() -> void:
 
 	# Season 1 Progress & Free Tiers Card
 	var season_panel := PanelContainer.new()
-	season_panel.add_theme_stylebox_override("panel", UiTheme.make_panel_style(UiTheme.CARD_BG, UiTheme.GOLD_BRIGHT, 28, 3, 20, 18))
+	season_panel.add_theme_stylebox_override("panel", UiTheme.make_panel_style(UiTheme.CARD_BG, UiTheme.GOLD_BRIGHT, 26, 2, 20, 18))
 	_view_rewards_content.add_child(season_panel)
 
 	var s_vbox := VBoxContainer.new()
@@ -1796,18 +1893,18 @@ func _rebuild_rewards_view() -> void:
 	s_vbox.add_child(s_head)
 
 	var s_prog_lbl := Label.new()
-	s_prog_lbl.text = "مسار الموسم المجاني" if _is_ar() else "Free Season Track"
+	s_prog_lbl.text = "مسار الموسم المجاني" if is_ar else "Free Season Track"
 	s_prog_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	UiTheme.style_label(s_prog_lbl, 24, UiTheme.TEXT_GOLD, true)
+	UiTheme.apply_text_style(s_prog_lbl, "heading", is_ar, UiTheme.TEXT_GOLD, UiTheme.ROYAL_BLUE_DEEP, 0)
 	s_head.add_child(s_prog_lbl)
 
 	var s_xp_lbl := Label.new()
 	s_xp_lbl.text = "%d / %d XP" % [season_xp, max_xp]
-	UiTheme.style_label(s_xp_lbl, 22, UiTheme.TEXT_WHITE, true)
+	UiTheme.apply_text_style(s_xp_lbl, "numeric", is_ar, UiTheme.TEXT_WHITE, UiTheme.ROYAL_BLUE_DEEP, 0)
 	s_head.add_child(s_xp_lbl)
 
 	var s_bar := ProgressBar.new()
-	s_bar.custom_minimum_size = Vector2(0.0, 26.0)
+	s_bar.custom_minimum_size = Vector2(0.0, 24.0)
 	s_bar.max_value = float(max_xp)
 	s_bar.value = clampf(float(season_xp), 0.0, float(max_xp))
 	s_bar.show_percentage = false
@@ -1816,7 +1913,7 @@ func _rebuild_rewards_view() -> void:
 
 	# Honest Premium Pass Disabled Notice
 	var prem_card := PanelContainer.new()
-	prem_card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.24, 0.14, 0.48, 0.90), Color(0.76, 0.62, 1.0, 0.72), 18, 2, 14, 10))
+	prem_card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.24, 0.14, 0.48, 0.90), Color(0.76, 0.62, 1.0, 0.65), 18, 2, 14, 10))
 	s_vbox.add_child(prem_card)
 
 	var prem_row := HBoxContainer.new()
@@ -1824,16 +1921,16 @@ func _rebuild_rewards_view() -> void:
 	prem_card.add_child(prem_row)
 
 	var prem_lbl := Label.new()
-	prem_lbl.text = str(season_dict.get("premium_note_ar" if _is_ar() else "premium_note_en", ""))
+	prem_lbl.text = str(season_dict.get("premium_note_ar" if is_ar else "premium_note_en", ""))
 	prem_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	prem_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	UiTheme.style_label(prem_lbl, 18, UiTheme.TEXT_MUTED)
+	UiTheme.apply_text_style(prem_lbl, "body", is_ar, UiTheme.TEXT_MUTED, UiTheme.ROYAL_BLUE_DEEP, 0)
 	prem_row.add_child(prem_lbl)
 
 	var prem_btn := Button.new()
 	prem_btn.text = _tr("locked")
 	prem_btn.disabled = true
-	UiTheme.apply_3d_button(prem_btn, UiTheme.SLATE_DISABLED, UiTheme.SLATE_DISABLED, 18, 16, 14, 8)
+	UiTheme.apply_3d_button(prem_btn, UiTheme.SLATE_DISABLED, UiTheme.SLATE_DISABLED, 18, 16, 14, 8, 2, is_ar)
 	prem_row.add_child(prem_btn)
 
 	# 6 Free Season Tiers
@@ -1847,9 +1944,9 @@ func _rebuild_rewards_view() -> void:
 		var can_claim: bool = (not is_claimed) and (season_xp >= req_xp)
 
 		var row_card := PanelContainer.new()
-		var border_col: Color = UiTheme.EMERALD_BRIGHT if can_claim else (UiTheme.GOLD_BRIGHT if is_claimed else Color(0.45, 0.76, 1.0, 0.75))
+		var border_col: Color = UiTheme.EMERALD_BRIGHT if can_claim else (UiTheme.GOLD_BRIGHT if is_claimed else Color(0.45, 0.76, 1.0, 0.58))
 		var row_bg: Color = Color(0.08, 0.42, 0.34, 0.94) if can_claim else UiTheme.PANEL_BG
-		row_card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(row_bg, border_col, 22, 3 if can_claim else 2, 16, 12))
+		row_card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(row_bg, border_col, 20, 2, 16, 12))
 		s_vbox.add_child(row_card)
 
 		var hbox := HBoxContainer.new()
@@ -1872,26 +1969,26 @@ func _rebuild_rewards_view() -> void:
 
 		var lbl_r := Label.new()
 		var t_num: int = int(tier.get("tier", 1))
-		var r_name: String = str(tier.get("label_ar" if _is_ar() else "label_en", ""))
-		lbl_r.text = ("%s %d: %s" % ["المستوى" if _is_ar() else "Tier", t_num, r_name])
-		UiTheme.style_label(lbl_r, 22, UiTheme.TEXT_WHITE, true)
+		var r_name: String = str(tier.get("label_ar" if is_ar else "label_en", ""))
+		lbl_r.text = ("%s %d: %s" % ["المستوى" if is_ar else "Tier", t_num, r_name])
+		UiTheme.apply_text_style(lbl_r, "subheading", is_ar, UiTheme.TEXT_WHITE, UiTheme.ROYAL_BLUE_DEEP, 0)
 		info_v.add_child(lbl_r)
 
 		var lbl_req := Label.new()
 		lbl_req.text = "%d XP" % req_xp
-		UiTheme.style_label(lbl_req, 18, UiTheme.TEXT_GOLD, true)
+		UiTheme.apply_text_style(lbl_req, "currency", is_ar, UiTheme.TEXT_GOLD, UiTheme.ROYAL_BLUE_DEEP, 0)
 		info_v.add_child(lbl_req)
 
 		var btn := Button.new()
 		btn.name = "BtnTier_" + tid
-		btn.custom_minimum_size = Vector2(154.0, 58.0)
+		btn.custom_minimum_size = Vector2(154.0, 56.0)
 		if is_claimed:
 			btn.text = _tr("claimed")
 			btn.disabled = true
-			UiTheme.apply_3d_button(btn, UiTheme.SLATE_DISABLED, UiTheme.RICH_GOLD, 20, 20)
+			UiTheme.apply_3d_button(btn, UiTheme.SLATE_DISABLED, UiTheme.RICH_GOLD, 20, 18, 14, 8, 2, is_ar)
 		elif can_claim:
 			btn.text = _tr("claim")
-			UiTheme.apply_3d_button(btn, UiTheme.EMERALD, UiTheme.GOLD_BRIGHT, 21, 20)
+			UiTheme.apply_3d_button(btn, UiTheme.EMERALD, UiTheme.GOLD_BRIGHT, 20, 18, 14, 8, 2, is_ar)
 			btn.pressed.connect(func() -> void:
 				_play_sfx("ui_reward")
 				claim_season_tier_by_id(tid)
@@ -1899,7 +1996,7 @@ func _rebuild_rewards_view() -> void:
 		else:
 			btn.text = _tr("locked")
 			btn.disabled = true
-			UiTheme.apply_3d_button(btn, UiTheme.SLATE_DISABLED, Color(0.55, 0.72, 0.94, 0.55), 20, 20)
+			UiTheme.apply_3d_button(btn, UiTheme.SLATE_DISABLED, Color(0.55, 0.72, 0.94, 0.50), 20, 18, 14, 8, 2, is_ar)
 		hbox.add_child(btn)
 
 	# Daily & Weekly Missions Header Pill
@@ -1907,10 +2004,10 @@ func _rebuild_rewards_view() -> void:
 	m_header_card.add_theme_stylebox_override("panel", UiTheme.make_gloss_pill_style(
 		Color(0.08, 0.44, 0.92, 0.92),
 		UiTheme.GOLD_BRIGHT,
-		Color(0.02, 0.14, 0.36, 0.55),
-		22,
-		3,
-		4.0,
+		Color(0.02, 0.14, 0.36, 0.48),
+		20,
+		2,
+		3.0,
 		20,
 		10
 	))
@@ -1923,7 +2020,7 @@ func _rebuild_rewards_view() -> void:
 
 	var m_header := Label.new()
 	m_header.text = _tr("missions_title")
-	UiTheme.style_label(m_header, 28, UiTheme.TEXT_GOLD, true)
+	UiTheme.apply_text_style(m_header, "heading", is_ar, UiTheme.TEXT_GOLD, UiTheme.ROYAL_BLUE_DEEP, 0)
 	m_hrow.add_child(m_header)
 
 	var missions: Array = _catalog.get("missions", []) as Array
@@ -1940,7 +2037,7 @@ func _rebuild_rewards_view() -> void:
 
 		var m_card := PanelContainer.new()
 		var m_border: Color = UiTheme.EMERALD_BRIGHT if m_ready else UiTheme.GOLD_BRIGHT
-		m_card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(UiTheme.CARD_BG, m_border, 24, 3, 18, 14))
+		m_card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(UiTheme.CARD_BG, m_border, 22, 2, 18, 14))
 		_view_rewards_content.add_child(m_card)
 
 		var mh := HBoxContainer.new()
@@ -1955,14 +2052,14 @@ func _rebuild_rewards_view() -> void:
 		mh.add_child(mv)
 
 		var m_title := Label.new()
-		var scope_tag: String = ("[يومي] " if str(m.get("scope", "daily")) == "daily" else "[أسبوعي] ") if _is_ar() else ("[Daily] " if str(m.get("scope", "daily")) == "daily" else "[Weekly] ")
-		m_title.text = scope_tag + str(m.get("title_ar" if _is_ar() else "title_en", mid))
+		var scope_tag: String = ("[يومي] " if str(m.get("scope", "daily")) == "daily" else "[أسبوعي] ") if is_ar else ("[Daily] " if str(m.get("scope", "daily")) == "daily" else "[Weekly] ")
+		m_title.text = scope_tag + str(m.get("title_ar" if is_ar else "title_en", mid))
 		m_title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		UiTheme.style_label(m_title, 21, UiTheme.TEXT_WHITE, true)
+		UiTheme.apply_text_style(m_title, "subheading", is_ar, UiTheme.TEXT_WHITE, UiTheme.ROYAL_BLUE_DEEP, 0)
 		mv.add_child(m_title)
 
 		var mbar := ProgressBar.new()
-		mbar.custom_minimum_size = Vector2(0.0, 20.0)
+		mbar.custom_minimum_size = Vector2(0.0, 18.0)
 		mbar.max_value = float(target_val)
 		mbar.value = clampf(float(cur_val), 0.0, float(target_val))
 		mbar.show_percentage = false
@@ -1971,24 +2068,24 @@ func _rebuild_rewards_view() -> void:
 
 		var reward_str: String = "%d/%d" % [mini(cur_val, target_val), target_val]
 		if r_gold > 0:
-			reward_str += "  •  +" + str(r_gold) + (" ذهب" if _is_ar() else " Gold")
+			reward_str += "  •  +" + str(r_gold) + (" ذهب" if is_ar else " Gold")
 		if r_gems > 0:
-			reward_str += "  •  +" + str(r_gems) + (" جوهرة" if _is_ar() else " Gems")
+			reward_str += "  •  +" + str(r_gems) + (" جوهرة" if is_ar else " Gems")
 		var m_sub := Label.new()
 		m_sub.text = reward_str
-		UiTheme.style_label(m_sub, 18, UiTheme.TEXT_GOLD, true)
+		UiTheme.apply_text_style(m_sub, "currency", is_ar, UiTheme.TEXT_GOLD, UiTheme.ROYAL_BLUE_DEEP, 0)
 		mv.add_child(m_sub)
 
 		var m_btn := Button.new()
 		m_btn.name = "BtnMission_" + mid
-		m_btn.custom_minimum_size = Vector2(150.0, 58.0)
+		m_btn.custom_minimum_size = Vector2(150.0, 56.0)
 		if m_claimed:
 			m_btn.text = _tr("claimed")
 			m_btn.disabled = true
-			UiTheme.apply_3d_button(m_btn, UiTheme.SLATE_DISABLED, UiTheme.RICH_GOLD, 20, 20)
+			UiTheme.apply_3d_button(m_btn, UiTheme.SLATE_DISABLED, UiTheme.RICH_GOLD, 20, 18, 12, 8, 2, is_ar)
 		elif m_ready:
 			m_btn.text = _tr("claim")
-			UiTheme.apply_3d_button(m_btn, UiTheme.EMERALD, UiTheme.GOLD_BRIGHT, 20, 20)
+			UiTheme.apply_3d_button(m_btn, UiTheme.EMERALD, UiTheme.GOLD_BRIGHT, 20, 18, 12, 8, 2, is_ar)
 			m_btn.pressed.connect(func() -> void:
 				_play_sfx("ui_reward")
 				claim_mission_by_id(mid)
@@ -1996,13 +2093,14 @@ func _rebuild_rewards_view() -> void:
 		else:
 			m_btn.text = "%d/%d" % [mini(cur_val, target_val), target_val]
 			m_btn.disabled = true
-			UiTheme.apply_3d_button(m_btn, UiTheme.SLATE_DISABLED, Color(0.55, 0.72, 0.94, 0.55), 18, 20)
+			UiTheme.apply_3d_button(m_btn, UiTheme.SLATE_DISABLED, Color(0.55, 0.72, 0.94, 0.50), 18, 18, 12, 8, 2, false)
 		mh.add_child(m_btn)
 
 
 func _rebuild_tournaments_view() -> void:
 	_clear_children(_view_tournaments_content)
 	var gs: Node = _gs()
+	var is_ar: bool = _is_ar()
 	var can_spin: bool = bool(gs.call("can_spin_daily_wheel")) if gs != null else true
 	var wedges: Array = _catalog.get("wheel_wedges", []) as Array
 
@@ -2010,9 +2108,9 @@ func _rebuild_tournaments_view() -> void:
 	var wheel_frame := UiTheme.make_clipped_image(
 		WHEEL_BG_PATH,
 		Vector2(0.0, 690.0),
-		30,
+		28,
 		UiTheme.GOLD_BRIGHT,
-		4,
+		2,
 		TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	)
 	wheel_frame.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -2042,7 +2140,7 @@ func _rebuild_tournaments_view() -> void:
 		var w_title := Label.new()
 		w_title.text = _tr("wheel_title")
 		w_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		UiTheme.style_label(w_title, 32, UiTheme.TEXT_GOLD, true, Color(0.20, 0.04, 0.08), 5)
+		UiTheme.apply_text_style(w_title, "heading", is_ar, UiTheme.TEXT_GOLD, Color(0.20, 0.04, 0.08, 0.80), 0)
 		wv.add_child(w_title)
 
 		var w_center := CenterContainer.new()
@@ -2050,23 +2148,23 @@ func _rebuild_tournaments_view() -> void:
 		wv.add_child(w_center)
 		_wheel_canvas = GoldenWheelCanvas.new()
 		_wheel_canvas.wedges = wedges
-		_wheel_canvas.is_arabic = _is_ar()
+		_wheel_canvas.is_arabic = is_ar
 		w_center.add_child(_wheel_canvas)
 
 		_lbl_wheel_result = Label.new()
 		_lbl_wheel_result.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		_lbl_wheel_result.text = _last_wheel_reward_text
 		_lbl_wheel_result.visible = not _last_wheel_reward_text.is_empty()
-		UiTheme.style_label(_lbl_wheel_result, 25, UiTheme.TEXT_GOLD, true, Color(0.18, 0.04, 0.06), 4)
+		UiTheme.apply_text_style(_lbl_wheel_result, "subheading", is_ar, UiTheme.TEXT_GOLD, Color(0.18, 0.04, 0.06, 0.80), 0)
 		wv.add_child(_lbl_wheel_result)
 
 		_btn_spin_wheel = Button.new()
 		_btn_spin_wheel.name = "BtnSpinWheel"
-		_btn_spin_wheel.custom_minimum_size = Vector2(0.0, 82.0)
+		_btn_spin_wheel.custom_minimum_size = Vector2(0.0, 78.0)
 		if can_spin and not _is_spinning_wheel:
 			_btn_spin_wheel.text = _tr("spin_free")
 			_btn_spin_wheel.disabled = false
-			UiTheme.apply_3d_button(_btn_spin_wheel, UiTheme.EMERALD, UiTheme.GOLD_BRIGHT, 28, 41, 24, 10, 4)
+			UiTheme.apply_3d_button(_btn_spin_wheel, UiTheme.EMERALD, UiTheme.GOLD_BRIGHT, 22, 39, 24, 10, 2, is_ar)
 			_btn_spin_wheel.pressed.connect(func() -> void:
 				_play_sfx("ui_wheel")
 				spin_daily_wheel(-1)
@@ -2074,20 +2172,20 @@ func _rebuild_tournaments_view() -> void:
 		else:
 			_btn_spin_wheel.text = _tr("spun_today")
 			_btn_spin_wheel.disabled = true
-			UiTheme.apply_3d_button(_btn_spin_wheel, UiTheme.SLATE_DISABLED, UiTheme.RICH_GOLD, 24, 41)
+			UiTheme.apply_3d_button(_btn_spin_wheel, UiTheme.SLATE_DISABLED, UiTheme.RICH_GOLD, 22, 39, 24, 10, 2, is_ar)
 		wv.add_child(_btn_spin_wheel)
 
 	# Sunlit Trophy Hall Banner for Offline Champions Leaderboard
 	_view_tournaments_content.add_child(_make_banner_card(
 		RANKS_BANNER_PATH,
 		_tr("leaderboard_offline"),
-		"تحدى أرقامك المحلية وارفع رصيدك" if _is_ar() else "Beat your local score & climb higher",
+		"تحدى أرقامك المحلية وارفع رصيدك" if is_ar else "Beat your local score & climb higher",
 		215.0,
 		"res://assets/icons/ico_trophy.png"
 	))
 
 	var lb_card := PanelContainer.new()
-	lb_card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(UiTheme.CARD_BG, UiTheme.GOLD_BRIGHT, 26, 3, 18, 18))
+	lb_card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(UiTheme.CARD_BG, UiTheme.GOLD_BRIGHT, 24, 2, 18, 18))
 	_view_tournaments_content.add_child(lb_card)
 
 	var lb_v := VBoxContainer.new()
@@ -2101,7 +2199,7 @@ func _rebuild_tournaments_view() -> void:
 		var entry: Dictionary = entry_var as Dictionary
 		var row := _make_leaderboard_row(
 			int(entry.get("rank", 1)),
-			str(entry.get("name_ar" if _is_ar() else "name_en", "")),
+			str(entry.get("name_ar" if is_ar else "name_en", "")),
 			int(entry.get("score", 0)),
 			int(entry.get("level", 1)),
 			str(entry.get("icon", "res://assets/icons/hero_young_pharaoh.png")),
@@ -2111,7 +2209,7 @@ func _rebuild_tournaments_view() -> void:
 
 	var player_row := _make_leaderboard_row(
 		board.size() + 1,
-		"أنت (البطل)" if _is_ar() else "You (Hero)",
+		"أنت (البطل)" if is_ar else "You (Hero)",
 		player_score,
 		player_lv,
 		"res://assets/icons/hero_young_pharaoh.png",
@@ -2121,10 +2219,11 @@ func _rebuild_tournaments_view() -> void:
 
 
 func _make_leaderboard_row(rank: int, title: String, score: int, level: int, icon_path: String, highlight: bool) -> PanelContainer:
+	var is_ar: bool = _is_ar()
 	var pc := PanelContainer.new()
 	var bg: Color = Color(0.08, 0.50, 0.34, 0.96) if highlight else UiTheme.PANEL_BG
-	var border: Color = UiTheme.EMERALD_BRIGHT if highlight else Color(0.45, 0.78, 1.0, 0.72)
-	pc.add_theme_stylebox_override("panel", UiTheme.make_panel_style(bg, border, 20, 2, 14, 10))
+	var border: Color = UiTheme.EMERALD_BRIGHT if highlight else Color(0.45, 0.78, 1.0, 0.55)
+	pc.add_theme_stylebox_override("panel", UiTheme.make_panel_style(bg, border, 18, 2, 14, 10))
 
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", 12)
@@ -2133,7 +2232,7 @@ func _make_leaderboard_row(rank: int, title: String, score: int, level: int, ico
 	var r_lbl := Label.new()
 	r_lbl.text = "#%d" % rank
 	r_lbl.custom_minimum_size = Vector2(52.0, 0.0)
-	UiTheme.style_label(r_lbl, 22, UiTheme.TEXT_GOLD, true)
+	UiTheme.apply_text_style(r_lbl, "numeric", is_ar, UiTheme.TEXT_GOLD, UiTheme.ROYAL_BLUE_DEEP, 0)
 	h.add_child(r_lbl)
 
 	h.add_child(_make_icon_rect(icon_path, Vector2(46.0, 46.0)))
@@ -2141,12 +2240,12 @@ func _make_leaderboard_row(rank: int, title: String, score: int, level: int, ico
 	var n_lbl := Label.new()
 	n_lbl.text = title
 	n_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	UiTheme.style_label(n_lbl, 21, UiTheme.TEXT_WHITE, true)
+	UiTheme.apply_text_style(n_lbl, "subheading", is_ar, UiTheme.TEXT_WHITE, UiTheme.ROYAL_BLUE_DEEP, 0)
 	h.add_child(n_lbl)
 
 	var s_lbl := Label.new()
-	s_lbl.text = ("%d نقطة  •  دور %d" % [score, level]) if _is_ar() else ("%d pts  •  Lv %d" % [score, level])
-	UiTheme.style_label(s_lbl, 19, UiTheme.TEXT_GOLD, true)
+	s_lbl.text = ("%s نقطة  •  دور %d" % [UiTheme.format_int(score), level]) if is_ar else ("%s pts  •  Lv %d" % [UiTheme.format_int(score), level])
+	UiTheme.apply_text_style(s_lbl, "currency", is_ar, UiTheme.TEXT_GOLD, UiTheme.ROYAL_BLUE_DEEP, 0)
 	h.add_child(s_lbl)
 	return pc
 
@@ -2182,13 +2281,14 @@ func _ensure_kingdom_mounted() -> void:
 				(kcam as Camera3D).make_current()
 	else:
 		_clear_children(_view_kingdom_host)
+		var is_ar: bool = _is_ar()
 		var center := CenterContainer.new()
 		center.set_anchors_preset(Control.PRESET_FULL_RECT)
 		_view_kingdom_host.add_child(center)
 
 		_kingdom_fallback_panel = PanelContainer.new()
 		_kingdom_fallback_panel.custom_minimum_size = Vector2(560.0, 0.0)
-		_kingdom_fallback_panel.add_theme_stylebox_override("panel", UiTheme.make_panel_style(UiTheme.CARD_BG, UiTheme.GOLD_BRIGHT, 28, 3, 28, 28))
+		_kingdom_fallback_panel.add_theme_stylebox_override("panel", UiTheme.make_panel_style(UiTheme.CARD_BG, UiTheme.GOLD_BRIGHT, 26, 2, 28, 28))
 		center.add_child(_kingdom_fallback_panel)
 
 		var kv := VBoxContainer.new()
@@ -2203,7 +2303,7 @@ func _ensure_kingdom_mounted() -> void:
 		var kt := Label.new()
 		kt.text = _tr("kingdom_title")
 		kt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		UiTheme.style_label(kt, 32, UiTheme.TEXT_GOLD, true)
+		UiTheme.apply_text_style(kt, "heading", is_ar, UiTheme.TEXT_GOLD, UiTheme.ROYAL_BLUE_DEEP, 0)
 		kv.add_child(kt)
 
 		var gs: Node = _gs()
@@ -2213,23 +2313,24 @@ func _ensure_kingdom_mounted() -> void:
 		var ks := Label.new()
 		ks.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		ks.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		if _is_ar():
+		if is_ar:
 			ks.text = "المناطق المفتوحة: %d  •  المباني المشيدة: %d\nمسرح المملكة ثلاثي الأبعاد جاهز للربط التلقائي." % [zones.size(), blds.size()]
 		else:
 			ks.text = "Unlocked Zones: %d  •  Buildings Placed: %d\n3D Kingdom Builder attaches here automatically." % [zones.size(), blds.size()]
-		UiTheme.style_label(ks, 22, UiTheme.TEXT_WHITE, true)
+		UiTheme.apply_text_style(ks, "body", is_ar, UiTheme.TEXT_WHITE, UiTheme.ROYAL_BLUE_DEEP, 0)
 		kv.add_child(ks)
 
 
 func _rebuild_collection_view() -> void:
 	_clear_children(_view_collection_content)
 	_collection_subtab_buttons.clear()
+	var is_ar: bool = _is_ar()
 
 	# Lion Banker Shop & Workshop Illustrated Banner Card
 	_view_collection_content.add_child(_make_banner_card(
 		SHOP_BANNER_PATH,
 		_tr("collection_title"),
-		"طوّر مدفعك واجمع الكرات والأبطال" if _is_ar() else "Upgrade your cannon & collect balls and heroes",
+		"طوّر مدفعك واجمع الكرات والأبطال" if is_ar else "Upgrade your cannon & collect balls and heroes",
 		285.0,
 		"res://assets/icons/ico_shop.png",
 		true
@@ -2250,11 +2351,11 @@ func _rebuild_collection_view() -> void:
 		var btn := Button.new()
 		btn.name = "SubTab_" + sub_id
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		btn.custom_minimum_size = Vector2(0.0, 68.0)
+		btn.custom_minimum_size = Vector2(0.0, 66.0)
 		btn.text = _tr(str(sub_keys[sub_id]))
 		var is_sel: bool = (sub_id == _active_collection_subtab)
 		var bg: Color = UiTheme.EMERALD if is_sel else UiTheme.ROYAL_BLUE
-		UiTheme.apply_3d_button(btn, bg, UiTheme.GOLD_BRIGHT, 21, 22, 10, 8, 3)
+		UiTheme.apply_3d_button(btn, bg, UiTheme.GOLD_BRIGHT, 20, 20, 10, 8, 2, is_ar)
 		btn.pressed.connect(func() -> void:
 			_play_sfx("ui_tap")
 			_active_collection_subtab = sub_id
@@ -2278,6 +2379,7 @@ func _rebuild_collection_view() -> void:
 
 func _populate_cannon_upgrades(box: VBoxContainer) -> void:
 	var gs: Node = _gs()
+	var is_ar: bool = _is_ar()
 	var upgrades: Dictionary = gs.get("cannon_upgrades") as Dictionary if gs != null and typeof(gs.get("cannon_upgrades")) == TYPE_DICTIONARY else {"power": 1, "sight": 1, "charge": 1}
 	var gold: int = int(gs.get("gold")) if gs != null else 0
 
@@ -2304,8 +2406,8 @@ func _populate_cannon_upgrades(box: VBoxContainer) -> void:
 		elif stat_id == "sight":
 			var cur_dots: int = int(gs.call("get_trajectory_dots")) if gs != null else clampi(10 + (lv - 1) * 2, 10, 16)
 			var nxt_dots: int = clampi(10 + lv * 2, 10, 16)
-			cur_txt = "%d %s" % [cur_dots, "نقاط" if _is_ar() else "dots"]
-			nxt_txt = "%d %s" % [nxt_dots, "نقاط" if _is_ar() else "dots"]
+			cur_txt = "%d %s" % [cur_dots, "نقاط" if is_ar else "dots"]
+			nxt_txt = "%d %s" % [nxt_dots, "نقاط" if is_ar else "dots"]
 		else:
 			var cur_cd: float = float(gs.call("get_fire_cooldown")) if gs != null else maxf(0.09, 0.18 - float(lv - 1) * 0.012)
 			var nxt_cd: float = maxf(0.09, 0.18 - float(lv) * 0.012)
@@ -2313,7 +2415,7 @@ func _populate_cannon_upgrades(box: VBoxContainer) -> void:
 			nxt_txt = "%.3f s" % nxt_cd
 
 		var card := PanelContainer.new()
-		card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(UiTheme.CARD_BG, UiTheme.GOLD_BRIGHT, 24, 3, 18, 16))
+		card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(UiTheme.CARD_BG, UiTheme.GOLD_BRIGHT, 24, 2, 18, 16))
 		box.add_child(card)
 
 		var row := HBoxContainer.new()
@@ -2329,26 +2431,26 @@ func _populate_cannon_upgrades(box: VBoxContainer) -> void:
 
 		var lbl_name := Label.new()
 		lbl_name.text = "%s  (Lv %d / 10)" % [_tr(str(sd["key"])), lv]
-		UiTheme.style_label(lbl_name, 23, UiTheme.TEXT_WHITE, true)
+		UiTheme.apply_text_style(lbl_name, "subheading", is_ar, UiTheme.TEXT_WHITE, UiTheme.ROYAL_BLUE_DEEP, 0)
 		info.add_child(lbl_name)
 
 		var lbl_stat := Label.new()
 		lbl_stat.text = cur_txt if is_max else ("%s  >  %s" % [cur_txt, nxt_txt])
-		UiTheme.style_label(lbl_stat, 20, UiTheme.TEXT_GOLD, true)
+		UiTheme.apply_text_style(lbl_stat, "numeric", is_ar, UiTheme.TEXT_GOLD, UiTheme.ROYAL_BLUE_DEEP, 0)
 		info.add_child(lbl_stat)
 
 		var btn := Button.new()
 		btn.name = "BtnUpgrade_" + stat_id
-		btn.custom_minimum_size = Vector2(186.0, 66.0)
+		btn.custom_minimum_size = Vector2(186.0, 64.0)
 		if is_max:
 			btn.text = "MAX"
 			btn.disabled = true
-			UiTheme.apply_3d_button(btn, UiTheme.SLATE_DISABLED, UiTheme.RICH_GOLD, 20, 20)
+			UiTheme.apply_3d_button(btn, UiTheme.SLATE_DISABLED, UiTheme.RICH_GOLD, 20, 18, 14, 10, 2, false)
 		else:
-			btn.text = "%s %s" % [UiTheme.format_int(cost), "ذهب" if _is_ar() else "Gold"]
+			btn.text = "%s %s" % [UiTheme.format_int(cost), "ذهب" if is_ar else "Gold"]
 			btn.disabled = gold < cost
 			var bcol: Color = UiTheme.EMERALD if gold >= cost else UiTheme.SLATE_DISABLED
-			UiTheme.apply_3d_button(btn, bcol, UiTheme.GOLD_BRIGHT, 20, 20)
+			UiTheme.apply_3d_button(btn, bcol, UiTheme.GOLD_BRIGHT, 20, 18, 14, 10, 2, is_ar)
 			btn.pressed.connect(func() -> void:
 				_play_sfx("ui_upgrade")
 				upgrade_cannon_stat(stat_id)
@@ -2365,7 +2467,7 @@ func _populate_cannon_upgrades(box: VBoxContainer) -> void:
 	var cd_now: float = float(gs.call("get_fire_cooldown")) if gs != null else 0.18
 
 	var preview_card := PanelContainer.new()
-	preview_card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.08, 0.25, 0.62, 0.96), UiTheme.GOLD_BRIGHT, 28, 3, 22, 20))
+	preview_card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.08, 0.25, 0.62, 0.96), UiTheme.GOLD_BRIGHT, 26, 2, 22, 20))
 	box.add_child(preview_card)
 
 	var pv := VBoxContainer.new()
@@ -2373,9 +2475,9 @@ func _populate_cannon_upgrades(box: VBoxContainer) -> void:
 	preview_card.add_child(pv)
 
 	var p_head := Label.new()
-	p_head.text = "تجهيزك الحالي في الساحة" if _is_ar() else "Active Arena Loadout"
+	p_head.text = "تجهيزك الحالي في الساحة" if is_ar else "Active Arena Loadout"
 	p_head.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	UiTheme.style_label(p_head, 26, UiTheme.TEXT_GOLD, true)
+	UiTheme.apply_text_style(p_head, "heading", is_ar, UiTheme.TEXT_GOLD, UiTheme.ROYAL_BLUE_DEEP, 0)
 	pv.add_child(p_head)
 
 	var p_row := HBoxContainer.new()
@@ -2384,15 +2486,15 @@ func _populate_cannon_upgrades(box: VBoxContainer) -> void:
 	pv.add_child(p_row)
 
 	var loadout_items := [
-		{"icon": "res://assets/icons/cannon_royal_gold.png", "lbl": "المدفع الملكي" if _is_ar() else "Royal Cannon"},
-		{"icon": str(ball_entry.get("icon", "res://assets/icons/ico_star.png")), "lbl": str(ball_entry.get("name_ar" if _is_ar() else "name_en", eq_ball_id))},
-		{"icon": str(skin_entry.get("icon", "res://assets/icons/hero_young_pharaoh.png")), "lbl": str(skin_entry.get("name_ar" if _is_ar() else "name_en", eq_skin_id))},
+		{"icon": "res://assets/icons/cannon_royal_gold.png", "lbl": "المدفع الملكي" if is_ar else "Royal Cannon"},
+		{"icon": str(ball_entry.get("icon", "res://assets/icons/ico_star.png")), "lbl": str(ball_entry.get("name_ar" if is_ar else "name_en", eq_ball_id))},
+		{"icon": str(skin_entry.get("icon", "res://assets/icons/hero_young_pharaoh.png")), "lbl": str(skin_entry.get("name_ar" if is_ar else "name_en", eq_skin_id))},
 	]
 	for li_var in loadout_items:
 		var li: Dictionary = li_var as Dictionary
 		var slot := PanelContainer.new()
 		slot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		slot.add_theme_stylebox_override("panel", UiTheme.make_panel_style(UiTheme.CARD_BG, Color(0.55, 0.84, 1.0, 0.78), 22, 2, 12, 14))
+		slot.add_theme_stylebox_override("panel", UiTheme.make_panel_style(UiTheme.CARD_BG, Color(0.55, 0.84, 1.0, 0.65), 20, 2, 12, 14))
 		p_row.add_child(slot)
 		var sv := VBoxContainer.new()
 		sv.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -2405,27 +2507,27 @@ func _populate_cannon_upgrades(box: VBoxContainer) -> void:
 		lt.text = str(li["lbl"])
 		lt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		lt.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		UiTheme.style_label(lt, 18, UiTheme.TEXT_WHITE, true)
+		UiTheme.apply_text_style(lt, "body", is_ar, UiTheme.TEXT_WHITE, UiTheme.ROYAL_BLUE_DEEP, 0)
 		sv.add_child(lt)
 
 	var stat_summary := PanelContainer.new()
-	stat_summary.add_theme_stylebox_override("panel", UiTheme.make_gloss_pill_style(Color(0.05, 0.20, 0.50, 0.90), UiTheme.RICH_GOLD, Color(0.02, 0.08, 0.24, 0.5), 22, 2, 2.0, 16, 10))
+	stat_summary.add_theme_stylebox_override("panel", UiTheme.make_gloss_pill_style(Color(0.05, 0.20, 0.50, 0.90), UiTheme.RICH_GOLD, Color(0.02, 0.08, 0.24, 0.48), 20, 2, 2.0, 16, 10))
 	pv.add_child(stat_summary)
 
 	var s_lbl := Label.new()
-	if _is_ar():
+	if is_ar:
 		s_lbl.text = "السرعة: %.1f m/s   •   النقاط: %d   •   الشحن: %.2fs" % [spd_now, dots_now, cd_now]
 	else:
 		s_lbl.text = "Speed: %.1f m/s   •   Sight: %d dots   •   Cooldown: %.2fs" % [spd_now, dots_now, cd_now]
 	s_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	UiTheme.style_label(s_lbl, 20, UiTheme.TEXT_GOLD, true)
+	UiTheme.apply_text_style(s_lbl, "numeric", is_ar, UiTheme.TEXT_GOLD, UiTheme.ROYAL_BLUE_DEEP, 0)
 	stat_summary.add_child(s_lbl)
 
 	var btn_test := Button.new()
 	btn_test.name = "BtnTestCannonArena"
-	btn_test.text = "جرّب المدفع في الساحة!" if _is_ar() else "Test Cannon in Arena!"
-	btn_test.custom_minimum_size = Vector2(0.0, 82.0)
-	UiTheme.apply_3d_button(btn_test, UiTheme.EMERALD, UiTheme.GOLD_BRIGHT, 26, 41, 24, 10, 4)
+	btn_test.text = "جرّب المدفع في الساحة!" if is_ar else "Test Cannon in Arena!"
+	btn_test.custom_minimum_size = Vector2(0.0, 78.0)
+	UiTheme.apply_3d_button(btn_test, UiTheme.EMERALD, UiTheme.GOLD_BRIGHT, 22, 39, 24, 10, 2, is_ar)
 	btn_test.pressed.connect(func() -> void:
 		_play_sfx("ui_play")
 		launch_arena(-1)
@@ -2435,6 +2537,7 @@ func _populate_cannon_upgrades(box: VBoxContainer) -> void:
 
 func _populate_balls_catalog(box: VBoxContainer) -> void:
 	var gs: Node = _gs()
+	var is_ar: bool = _is_ar()
 	var owned: Array = gs.get("owned_balls") as Array if gs != null and typeof(gs.get("owned_balls")) == TYPE_ARRAY else ["royal_blue"]
 	var equipped: String = str(gs.get("equipped_ball")) if gs != null else "royal_blue"
 	var balls: Array = _catalog.get("balls", []) as Array
@@ -2451,7 +2554,7 @@ func _populate_balls_catalog(box: VBoxContainer) -> void:
 		var card := PanelContainer.new()
 		var border: Color = UiTheme.EMERALD_BRIGHT if is_equipped else UiTheme.GOLD_BRIGHT
 		var bg_col: Color = Color(0.08, 0.42, 0.34, 0.94) if is_equipped else UiTheme.CARD_BG
-		card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(bg_col, border, 24, 3, 18, 16))
+		card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(bg_col, border, 24, 2, 18, 16))
 		box.add_child(card)
 
 		var row := HBoxContainer.new()
@@ -2466,35 +2569,35 @@ func _populate_balls_catalog(box: VBoxContainer) -> void:
 		row.add_child(info)
 
 		var lbl_name := Label.new()
-		lbl_name.text = str(b.get("name_ar" if _is_ar() else "name_en", bid))
-		UiTheme.style_label(lbl_name, 22, UiTheme.TEXT_WHITE, true)
+		lbl_name.text = str(b.get("name_ar" if is_ar else "name_en", bid))
+		UiTheme.apply_text_style(lbl_name, "subheading", is_ar, UiTheme.TEXT_WHITE, UiTheme.ROYAL_BLUE_DEEP, 0)
 		info.add_child(lbl_name)
 
 		var lbl_sum := Label.new()
-		lbl_sum.text = str(b.get("summary_ar" if _is_ar() else "summary_en", ""))
+		lbl_sum.text = str(b.get("summary_ar" if is_ar else "summary_en", ""))
 		lbl_sum.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		UiTheme.style_label(lbl_sum, 18, UiTheme.TEXT_GOLD, true)
+		UiTheme.apply_text_style(lbl_sum, "body", is_ar, UiTheme.TEXT_GOLD, UiTheme.ROYAL_BLUE_DEEP, 0)
 		info.add_child(lbl_sum)
 
 		var btn := Button.new()
 		btn.name = "BtnBall_" + bid
-		btn.custom_minimum_size = Vector2(178.0, 64.0)
+		btn.custom_minimum_size = Vector2(178.0, 62.0)
 		if is_equipped:
 			btn.text = _tr("equipped")
 			btn.disabled = true
-			UiTheme.apply_3d_button(btn, UiTheme.EMERALD_DARK, UiTheme.GOLD_BRIGHT, 20, 20)
+			UiTheme.apply_3d_button(btn, UiTheme.EMERALD_DARK, UiTheme.GOLD_BRIGHT, 20, 18, 12, 8, 2, is_ar)
 		elif is_owned:
 			btn.text = _tr("equip")
-			UiTheme.apply_3d_button(btn, UiTheme.ROYAL_BLUE, UiTheme.GOLD_BRIGHT, 20, 20)
+			UiTheme.apply_3d_button(btn, UiTheme.ROYAL_BLUE, UiTheme.GOLD_BRIGHT, 20, 18, 12, 8, 2, is_ar)
 			btn.pressed.connect(func() -> void:
 				_play_sfx("ui_tap")
 				select_ball(bid)
 			)
 		else:
-			var cur_lbl: String = ("جوهرة" if _is_ar() else "Gems") if currency == "gems" else ("ذهب" if _is_ar() else "Gold")
+			var cur_lbl: String = ("جوهرة" if is_ar else "Gems") if currency == "gems" else ("ذهب" if is_ar else "Gold")
 			btn.text = "%s (%d %s)" % [_tr("buy"), cost, cur_lbl]
 			btn.disabled = not affordable
-			UiTheme.apply_3d_button(btn, UiTheme.EMERALD if affordable else UiTheme.SLATE_DISABLED, UiTheme.GOLD_BRIGHT, 18, 20)
+			UiTheme.apply_3d_button(btn, UiTheme.EMERALD if affordable else UiTheme.SLATE_DISABLED, UiTheme.GOLD_BRIGHT, 18, 18, 12, 8, 2, is_ar)
 			btn.pressed.connect(func() -> void:
 				_play_sfx("ui_purchase")
 				select_ball(bid)
@@ -2504,6 +2607,7 @@ func _populate_balls_catalog(box: VBoxContainer) -> void:
 
 func _populate_skins_catalog(box: VBoxContainer) -> void:
 	var gs: Node = _gs()
+	var is_ar: bool = _is_ar()
 	var owned: Array = gs.get("owned_skins") as Array if gs != null and typeof(gs.get("owned_skins")) == TYPE_ARRAY else ["pharaoh_default"]
 	var equipped: String = str(gs.get("equipped_skin")) if gs != null else "pharaoh_default"
 	var skins: Array = _catalog.get("skins", []) as Array
@@ -2520,7 +2624,7 @@ func _populate_skins_catalog(box: VBoxContainer) -> void:
 		var card := PanelContainer.new()
 		var border: Color = UiTheme.EMERALD_BRIGHT if is_equipped else UiTheme.GOLD_BRIGHT
 		var bg_col: Color = Color(0.08, 0.42, 0.34, 0.94) if is_equipped else UiTheme.CARD_BG
-		card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(bg_col, border, 24, 3, 18, 16))
+		card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(bg_col, border, 24, 2, 18, 16))
 		box.add_child(card)
 
 		var row := HBoxContainer.new()
@@ -2532,7 +2636,7 @@ func _populate_skins_catalog(box: VBoxContainer) -> void:
 			Vector2(78.0, 78.0),
 			20,
 			UiTheme.GOLD_BRIGHT,
-			3,
+			2,
 			TextureRect.STRETCH_KEEP_ASPECT_COVERED
 		))
 
@@ -2542,35 +2646,35 @@ func _populate_skins_catalog(box: VBoxContainer) -> void:
 		row.add_child(info)
 
 		var lbl_name := Label.new()
-		lbl_name.text = str(s.get("name_ar" if _is_ar() else "name_en", sid))
-		UiTheme.style_label(lbl_name, 22, UiTheme.TEXT_WHITE, true)
+		lbl_name.text = str(s.get("name_ar" if is_ar else "name_en", sid))
+		UiTheme.apply_text_style(lbl_name, "subheading", is_ar, UiTheme.TEXT_WHITE, UiTheme.ROYAL_BLUE_DEEP, 0)
 		info.add_child(lbl_name)
 
 		var lbl_desc := Label.new()
-		lbl_desc.text = str(s.get("desc_ar" if _is_ar() else "desc_en", ""))
+		lbl_desc.text = str(s.get("desc_ar" if is_ar else "desc_en", ""))
 		lbl_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		UiTheme.style_label(lbl_desc, 18, UiTheme.TEXT_MUTED)
+		UiTheme.apply_text_style(lbl_desc, "body", is_ar, UiTheme.TEXT_MUTED, UiTheme.ROYAL_BLUE_DEEP, 0)
 		info.add_child(lbl_desc)
 
 		var btn := Button.new()
 		btn.name = "BtnSkin_" + sid
-		btn.custom_minimum_size = Vector2(178.0, 64.0)
+		btn.custom_minimum_size = Vector2(178.0, 62.0)
 		if is_equipped:
 			btn.text = _tr("equipped")
 			btn.disabled = true
-			UiTheme.apply_3d_button(btn, UiTheme.EMERALD_DARK, UiTheme.GOLD_BRIGHT, 20, 20)
+			UiTheme.apply_3d_button(btn, UiTheme.EMERALD_DARK, UiTheme.GOLD_BRIGHT, 20, 18, 12, 8, 2, is_ar)
 		elif is_owned:
 			btn.text = _tr("equip")
-			UiTheme.apply_3d_button(btn, UiTheme.ROYAL_BLUE, UiTheme.GOLD_BRIGHT, 20, 20)
+			UiTheme.apply_3d_button(btn, UiTheme.ROYAL_BLUE, UiTheme.GOLD_BRIGHT, 20, 18, 12, 8, 2, is_ar)
 			btn.pressed.connect(func() -> void:
 				_play_sfx("ui_tap")
 				select_skin(sid)
 			)
 		else:
-			var cur_lbl: String = ("جوهرة" if _is_ar() else "Gems") if currency == "gems" else ("ذهب" if _is_ar() else "Gold")
+			var cur_lbl: String = ("جوهرة" if is_ar else "Gems") if currency == "gems" else ("ذهب" if is_ar else "Gold")
 			btn.text = "%s (%d %s)" % [_tr("buy"), cost, cur_lbl]
 			btn.disabled = not affordable
-			UiTheme.apply_3d_button(btn, UiTheme.EMERALD if affordable else UiTheme.SLATE_DISABLED, UiTheme.GOLD_BRIGHT, 18, 20)
+			UiTheme.apply_3d_button(btn, UiTheme.EMERALD if affordable else UiTheme.SLATE_DISABLED, UiTheme.GOLD_BRIGHT, 18, 18, 12, 8, 2, is_ar)
 			btn.pressed.connect(func() -> void:
 				_play_sfx("ui_purchase")
 				select_skin(sid)
@@ -2740,31 +2844,34 @@ func launch_arena(level_id: int = -1) -> bool:
 	_detach_kingdom_node()
 
 	_active_arena = (arena_script as GDScript).new() as Node
+	if level_id > 0:
+		_active_arena.set("initial_level_id", level_id)
 	_arena_host.add_child(_active_arena)
-	if level_id > 0 and _active_arena.has_method("load_level"):
-		_active_arena.call_deferred("load_level", level_id)
 
-	# Non-intrusive Back Home button tucked neatly at bottom-left on higher CanvasLayer
-	_arena_overlay_layer = CanvasLayer.new()
-	_arena_overlay_layer.layer = 20
-	add_child(_arena_overlay_layer)
+	if _active_arena.has_signal("request_exit_home"):
+		_active_arena.connect("request_exit_home", exit_arena)
+	else:
+		# Fallback overlay ONLY when an arena lacks native Pause/Home exit signal
+		_arena_overlay_layer = CanvasLayer.new()
+		_arena_overlay_layer.layer = 20
+		add_child(_arena_overlay_layer)
 
-	var root_ctl := Control.new()
-	root_ctl.set_anchors_preset(Control.PRESET_FULL_RECT)
-	root_ctl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_arena_overlay_layer.add_child(root_ctl)
+		var root_ctl := Control.new()
+		root_ctl.set_anchors_preset(Control.PRESET_FULL_RECT)
+		root_ctl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_arena_overlay_layer.add_child(root_ctl)
 
-	_btn_arena_back = Button.new()
-	_btn_arena_back.name = "BtnArenaBackHome"
-	_btn_arena_back.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	_btn_arena_back.offset_left = 24.0
-	_btn_arena_back.offset_bottom = -32.0
-	_btn_arena_back.offset_right = 208.0
-	_btn_arena_back.offset_top = -100.0
-	_btn_arena_back.text = _tr("back_home")
-	UiTheme.apply_3d_button(_btn_arena_back, UiTheme.ROYAL_BLUE, UiTheme.GOLD_BRIGHT, 22, 26, 16, 8, 3)
-	_btn_arena_back.pressed.connect(exit_arena)
-	root_ctl.add_child(_btn_arena_back)
+		_btn_arena_back = Button.new()
+		_btn_arena_back.name = "BtnArenaBackHome"
+		_btn_arena_back.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+		_btn_arena_back.offset_left = 24.0
+		_btn_arena_back.offset_bottom = -32.0
+		_btn_arena_back.offset_right = 208.0
+		_btn_arena_back.offset_top = -100.0
+		_btn_arena_back.text = _tr("back_home")
+		UiTheme.apply_3d_button(_btn_arena_back, UiTheme.ROYAL_BLUE, UiTheme.GOLD_BRIGHT, 22, 26, 16, 8, 2, _is_ar())
+		_btn_arena_back.pressed.connect(exit_arena)
+		root_ctl.add_child(_btn_arena_back)
 	return true
 
 
@@ -2790,17 +2897,21 @@ func _open_refill_modal(custom_msg: String) -> void:
 
 func _refresh_refill_modal(custom_msg: String = "") -> void:
 	var gs: Node = _gs()
+	var is_ar: bool = _is_ar()
 	var hearts: int = int(gs.get("hearts")) if gs != null else 5
 	var gold: int = int(gs.get("gold")) if gs != null else 0
+	UiTheme.apply_text_style(_lbl_refill_msg, "heading", is_ar, UiTheme.TEXT_WHITE, UiTheme.ROYAL_BLUE_DEEP, 0)
 	if not custom_msg.is_empty():
 		_lbl_refill_msg.text = custom_msg
 	elif hearts >= 5:
-		_lbl_refill_msg.text = ("القلوب ممتلئة بالفعل (5/5)" if _is_ar() else "Hearts are already full (5/5)")
+		_lbl_refill_msg.text = ("القلوب ممتلئة بالفعل (5/5)" if is_ar else "Hearts are already full (5/5)")
 	else:
 		_lbl_refill_msg.text = _tr("refill_hearts")
 	_btn_refill_confirm.text = _tr("refill_hearts")
 	_btn_refill_confirm.disabled = (hearts >= 5 or gold < 250)
+	UiTheme.apply_3d_button(_btn_refill_confirm, UiTheme.EMERALD, UiTheme.GOLD_BRIGHT, 22, 22, 20, 10, 2, is_ar)
 	_btn_refill_close.text = _tr("close")
+	UiTheme.apply_3d_button(_btn_refill_close, UiTheme.ROYAL_BLUE, UiTheme.GOLD_BRIGHT, 22, 20, 20, 10, 2, is_ar)
 
 
 func _open_settings_modal() -> void:
@@ -2812,10 +2923,65 @@ func _open_settings_modal() -> void:
 
 func _refresh_settings_modal() -> void:
 	var gs: Node = _gs()
+	var is_ar: bool = _is_ar()
 	var muted: bool = bool(gs.get("muted")) if gs != null else false
+	var cur_quality: String = str(gs.call("get_quality_profile")) if (gs != null and gs.has_method("get_quality_profile")) else "balanced"
+	var reduce_motion: bool = _reduce_motion()
+
+	UiTheme.apply_text_style(_lbl_settings_title, "heading", is_ar, UiTheme.TEXT_GOLD, UiTheme.ROYAL_BLUE_DEEP, 0)
 	_lbl_settings_title.text = _tr("settings")
+
+	if _lbl_settings_audio != null:
+		UiTheme.apply_text_style(_lbl_settings_audio, "subheading", is_ar, UiTheme.TEXT_MUTED, UiTheme.ROYAL_BLUE_DEEP, 0)
+		_lbl_settings_audio.text = _tr("settings_audio")
+	if _lbl_settings_lang != null:
+		UiTheme.apply_text_style(_lbl_settings_lang, "subheading", is_ar, UiTheme.TEXT_MUTED, UiTheme.ROYAL_BLUE_DEEP, 0)
+		_lbl_settings_lang.text = _tr("settings_language")
+	if _lbl_quality_title != null:
+		UiTheme.apply_text_style(_lbl_quality_title, "subheading", is_ar, UiTheme.TEXT_MUTED, UiTheme.ROYAL_BLUE_DEEP, 0)
+		_lbl_quality_title.text = _tr("quality_label")
+
 	_btn_sound_toggle.text = _tr("sound_off" if muted else "sound_on")
+	UiTheme.apply_3d_button(
+		_btn_sound_toggle,
+		UiTheme.RUBY_DARK if muted else UiTheme.ROYAL_BLUE,
+		UiTheme.GOLD_BRIGHT if not muted else Color(0.95, 0.65, 0.72, 0.85),
+		20, 20, 18, 10, 2, is_ar
+	)
+
+	if _btn_modal_lang_ar != null:
+		var ar_bg: Color = UiTheme.EMERALD if is_ar else UiTheme.ROYAL_BLUE_DARK
+		var ar_bd: Color = UiTheme.GOLD_BRIGHT if is_ar else Color(0.55, 0.78, 1.0, 0.45)
+		UiTheme.apply_3d_button(_btn_modal_lang_ar, ar_bg, ar_bd, 20, 18, 14, 10, 2, true)
+	if _btn_modal_lang_en != null:
+		var en_bg: Color = UiTheme.EMERALD if not is_ar else UiTheme.ROYAL_BLUE_DARK
+		var en_bd: Color = UiTheme.GOLD_BRIGHT if not is_ar else Color(0.55, 0.78, 1.0, 0.45)
+		UiTheme.apply_3d_button(_btn_modal_lang_en, en_bg, en_bd, 20, 18, 14, 10, 2, false)
+
+	var quality_keys := {
+		"performance": "quality_performance",
+		"balanced": "quality_balanced",
+		"quality": "quality_quality",
+	}
+	for prof_var in ["performance", "balanced", "quality"]:
+		var prof: String = str(prof_var)
+		var qbtn: Button = _quality_buttons.get(prof, null) as Button
+		if qbtn == null:
+			continue
+		qbtn.text = _tr(str(quality_keys[prof]))
+		var is_sel: bool = (cur_quality == prof)
+		var q_bg: Color = UiTheme.EMERALD if is_sel else UiTheme.ROYAL_BLUE_DARK
+		var q_bd: Color = UiTheme.GOLD_BRIGHT if is_sel else Color(0.55, 0.78, 1.0, 0.45)
+		UiTheme.apply_3d_button(qbtn, q_bg, q_bd, 18, 16, 10, 8, 2, is_ar)
+
+	if _btn_reduce_motion != null:
+		_btn_reduce_motion.text = _tr("reduce_motion_on" if reduce_motion else "reduce_motion_off")
+		var rm_bg: Color = UiTheme.EMERALD if reduce_motion else UiTheme.ROYAL_BLUE_DARK
+		var rm_bd: Color = UiTheme.GOLD_BRIGHT if reduce_motion else Color(0.55, 0.78, 1.0, 0.45)
+		UiTheme.apply_3d_button(_btn_reduce_motion, rm_bg, rm_bd, 20, 18, 16, 10, 2, is_ar)
+
 	_btn_settings_close.text = _tr("close")
+	UiTheme.apply_3d_button(_btn_settings_close, UiTheme.ROYAL_BLUE, UiTheme.GOLD_BRIGHT, 22, 20, 20, 10, 2, is_ar)
 
 
 func _close_modals() -> void:

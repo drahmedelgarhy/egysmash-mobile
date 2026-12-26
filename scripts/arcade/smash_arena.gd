@@ -5,6 +5,19 @@ extends Node3D
 ## real per-submesh Blender GLB materials, all 6 Egyptian 3D pedestal tables,
 ## 4 interactive circular boosters, and clean commercial HUD with golden "أحسنت!" victory banner.
 
+signal request_exit_home()
+
+enum GameplayState {
+	READY,
+	AIMING,
+	FIRING,
+	SIMULATING,
+	RESOLVING,
+	VICTORY,
+	DEFEAT,
+	PAUSED,
+}
+
 const GRAVITY := -19.0
 const CANNON_POS := Vector3(0.0, -1.52, 5.95)
 const CAM_POS := Vector3(0.0, 2.55, 12.7)
@@ -14,6 +27,10 @@ const PITCH_LOCAL_Y := 0.65
 const MUZZLE_LOCAL_LEN := 1.48
 const FIRE_COOLDOWN := 0.18
 const BASE_BALL_RADIUS := 0.215
+const RESOLVING_TIMEOUT_SEC := 4.5
+const SETTLE_STABLE_SEC := 0.28
+const MAX_CHAIN_GENERATION := 8
+const CHAIN_BLAST_DELAY_SEC := 0.13
 
 const COLOR_MAP := {
 	"red": Color(0.902, 0.169, 0.220),
@@ -72,6 +89,8 @@ const PIECE_GLB_MAP := {
 	"woodBeam": "res://assets/arcade/arcade_beam_wood.glb",
 	"colorBeam": "res://assets/arcade/arcade_beam.glb",
 	"waveBlock": "res://assets/arcade/arcade_wave_block.glb",
+	"tntBarrel": "res://assets/arcade/prop_tnt_barrel.glb",
+	"goldTarget": "res://assets/arcade/prop_gold_relic.glb",
 }
 
 const TABLE_GLB_MAP := {
@@ -91,8 +110,16 @@ const JAR_NATIVE_DIMS := {
 }
 
 const VfxSpawnerScript := preload("res://scripts/arcade/vfx_spawner.gd")
+const UiTheme := preload("res://scripts/ui/ui_theme.gd")
+const MaterialLib := preload("res://scripts/rendering/material_library.gd")
 
 var registry: TargetRegistry = TargetRegistry.new()
+var state: GameplayState = GameplayState.READY
+var _state_before_pause: GameplayState = GameplayState.READY
+var _resolving_elapsed: float = 0.0
+var _settle_stable_elapsed: float = 0.0
+var _pending_chain_blasts: Array[Dictionary] = []
+var _last_quality_profile: String = ""
 var current_level_id: int = 1
 var current_level_data: Dictionary = {}
 var current_run_id: String = ""
@@ -136,7 +163,7 @@ var _level_root: Node3D
 var _projectiles_root: Node3D
 var _vfx_root: Node3D
 var _vfx_spawner: Node3D = null
-var _moving_bodies: Array[Dictionary] = [] # { body, base_pos, axis, amp, speed, phase }
+var _moving_bodies: Array[Dictionary] = [] # { body, base_pos, prev_pos, velocity, axis, amp, speed, phase, is_surface, half_w, half_d, top_offset_y }
 var _active_pieces: Array[DestructiblePiece] = []
 var _glb_cache: Dictionary = {}
 var _tex_cache: Dictionary = {}
@@ -144,6 +171,7 @@ var _mat_cache: Dictionary = {}
 
 # HUD Controls
 var _hud_layer: CanvasLayer
+var _hud_root: Control
 var _lbl_level: Label
 var _lbl_targets: Label
 var _lbl_gold: Label
@@ -156,7 +184,13 @@ var _btn_prev_level: Button
 var _btn_next_level: Button
 var _btn_close_drawer: Button
 var _btn_settings: Button
+var _pause_backdrop: ColorRect
+var _pause_center: CenterContainer
 var _settings_drawer: PanelContainer
+var _lbl_pause_title: Label
+var _btn_pause_sound: Button
+var _btn_pause_quality: Button
+var _btn_pause_home: Button
 var _booster_buttons: Dictionary = {} # id -> { btn, count_lbl, style_normal, style_armed }
 var _overlay_panel: PanelContainer
 var _victory_banner: TextureRect
@@ -165,6 +199,9 @@ var _victory_star_icons: Array[TextureRect] = []
 var _lbl_overlay_title: Label
 var _lbl_overlay_sub: Label
 var _btn_overlay_action: Button
+var _overlay_secondary_row: HBoxContainer
+var _btn_overlay_retry: Button
+var _btn_overlay_home: Button
 
 
 func _gs() -> Node:
@@ -220,6 +257,9 @@ func _get_mat(key: String, factory: Callable) -> StandardMaterial3D:
 	return mat
 
 
+var initial_level_id: int = 0
+
+
 func _ready() -> void:
 	_setup_scene_nodes()
 	_build_hud()
@@ -228,13 +268,205 @@ func _ready() -> void:
 		loc.connect("language_changed", _on_language_changed)
 	var gs := _gs()
 	if gs != null and gs.has_signal("state_changed"):
-		gs.connect("state_changed", _refresh_hud)
+		gs.connect("state_changed", _on_game_state_changed)
 	var vp := get_viewport()
 	if vp != null:
 		vp.size_changed.connect(_on_viewport_resized)
 	_on_viewport_resized()
-	var start_lv := int(gs.get("current_level")) if gs != null else 1
+	_apply_quality_profile(true)
+	var start_lv := initial_level_id if initial_level_id > 0 else (int(gs.get("current_level")) if gs != null else 1)
 	load_level(start_lv)
+
+
+func _exit_tree() -> void:
+	_set_simulation_nodes_paused(false)
+	_set_physics_space_active(true)
+	var gs := _gs()
+	if gs != null and gs.has_method("flush_pending_save"):
+		gs.call("flush_pending_save")
+
+
+func _set_simulation_nodes_paused(paused: bool) -> void:
+	var mode := Node.PROCESS_MODE_DISABLED if paused else Node.PROCESS_MODE_INHERIT
+	if _level_root != null:
+		_level_root.process_mode = mode
+	if _projectiles_root != null:
+		_projectiles_root.process_mode = mode
+	if _vfx_root != null:
+		_vfx_root.process_mode = mode
+
+
+func _set_physics_space_active(active: bool) -> void:
+	var w3d := get_world_3d()
+	if w3d != null and w3d.space.is_valid():
+		PhysicsServer3D.space_set_active(w3d.space, active)
+
+
+func _on_game_state_changed() -> void:
+	_apply_quality_profile(false)
+	_refresh_hud()
+
+
+func _get_quality_profile() -> String:
+	var gs := _gs()
+	if gs != null and gs.has_method("get_quality_profile"):
+		var p := str(gs.call("get_quality_profile")).to_lower()
+		if p in ["performance", "balanced", "quality"]:
+			return p
+	return "balanced"
+
+
+func _is_reduce_motion() -> bool:
+	var gs := _gs()
+	if gs != null and gs.has_method("get_reduce_motion"):
+		return bool(gs.call("get_reduce_motion"))
+	return false
+
+
+func _apply_quality_profile(force: bool = false) -> void:
+	var profile := _get_quality_profile()
+	if not force and profile == _last_quality_profile:
+		return
+	_last_quality_profile = profile
+	var is_compat := OS.has_feature("web") or RenderingServer.get_current_rendering_method() == "gl_compatibility"
+	var vp := get_viewport()
+
+	MaterialLib.apply_quality_profile(profile)
+
+	if _world_env != null and _world_env.environment != null:
+		var env := _world_env.environment
+		env.tonemap_mode = Environment.TONE_MAPPER_ACES
+		env.tonemap_exposure = 0.82
+		env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED if (is_compat or profile == "performance") else Environment.REFLECTION_SOURCE_SKY
+
+	if _sun != null:
+		_sun.directional_shadow_max_distance = 28.0
+		_sun.shadow_bias = 0.03
+		_sun.shadow_normal_bias = 1.2
+		_sun.directional_shadow_fade_start = 0.82
+
+	if profile == "performance":
+		if _sun != null:
+			_sun.shadow_enabled = false
+		if vp != null:
+			vp.msaa_3d = Viewport.MSAA_DISABLED
+			vp.scaling_3d_scale = 0.85
+	elif profile == "quality":
+		if _sun != null:
+			_sun.shadow_enabled = true
+			_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if is_compat else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+			_sun.shadow_blur = 1.8
+		if vp != null:
+			vp.msaa_3d = Viewport.MSAA_2X
+			vp.scaling_3d_scale = 1.0
+	else:
+		if _sun != null:
+			_sun.shadow_enabled = true
+			_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+			_sun.shadow_blur = 1.5
+		if vp != null:
+			vp.msaa_3d = Viewport.MSAA_DISABLED if is_compat else Viewport.MSAA_2X
+			vp.scaling_3d_scale = 1.0
+
+
+func get_gameplay_state() -> int:
+	return int(state)
+
+
+func get_gameplay_state_name() -> String:
+	match state:
+		GameplayState.READY:
+			return "READY"
+		GameplayState.AIMING:
+			return "AIMING"
+		GameplayState.FIRING:
+			return "FIRING"
+		GameplayState.SIMULATING:
+			return "SIMULATING"
+		GameplayState.RESOLVING:
+			return "RESOLVING"
+		GameplayState.VICTORY:
+			return "VICTORY"
+		GameplayState.DEFEAT:
+			return "DEFEAT"
+		GameplayState.PAUSED:
+			return "PAUSED"
+	return "UNKNOWN"
+
+
+func set_paused(paused: bool) -> void:
+	if paused:
+		if state in [GameplayState.VICTORY, GameplayState.DEFEAT, GameplayState.PAUSED]:
+			return
+		_state_before_pause = state
+		state = GameplayState.PAUSED
+		is_pointer_down = false
+		_hide_trajectory()
+		_set_simulation_nodes_paused(true)
+		_set_physics_space_active(false)
+		var gs := _gs()
+		if gs != null and gs.has_method("flush_pending_save"):
+			gs.call("flush_pending_save")
+		if _pause_backdrop != null:
+			_pause_backdrop.visible = true
+		if _pause_center != null:
+			_pause_center.visible = true
+		if _settings_drawer != null:
+			_settings_drawer.visible = true
+		if _lbl_hint != null:
+			_lbl_hint.visible = false
+		_refresh_hud()
+	else:
+		if state != GameplayState.PAUSED:
+			return
+		_set_physics_space_active(true)
+		_set_simulation_nodes_paused(false)
+		state = _state_before_pause
+		if _pause_backdrop != null:
+			_pause_backdrop.visible = false
+		if _pause_center != null:
+			_pause_center.visible = false
+		if _settings_drawer != null:
+			_settings_drawer.visible = false
+		_refresh_hud()
+
+
+func is_paused() -> bool:
+	return state == GameplayState.PAUSED
+
+
+func get_pending_chain_count() -> int:
+	return _pending_chain_blasts.size()
+
+
+func get_resolving_diagnostics() -> Dictionary:
+	return {
+		"state": get_gameplay_state_name(),
+		"level_id": current_level_id,
+		"remaining_targets": registry.get_remaining_count(),
+		"balls_left": balls_left,
+		"active_projectiles": active_projectiles,
+		"pending_chains": _pending_chain_blasts.size(),
+		"registry_pending_events": registry.get_pending_events_count(),
+		"critical_vfx": _has_active_critical_vfx(),
+		"moving_pieces": _get_moving_piece_diagnostics(),
+		"resolving_elapsed": _resolving_elapsed,
+		"settle_stable_elapsed": _settle_stable_elapsed,
+	}
+
+
+func force_expire_all_projectiles() -> void:
+	if _projectiles_root == null:
+		active_projectiles = 0
+		return
+	var children := _projectiles_root.get_children().duplicate()
+	for child in children:
+		if is_instance_valid(child):
+			if child.has_method("force_expire"):
+				child.call("force_expire")
+			else:
+				child.queue_free()
+	active_projectiles = 0
 
 
 func _on_viewport_resized() -> void:
@@ -274,16 +506,25 @@ func _setup_scene_nodes() -> void:
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.84, 0.90, 0.98)
 	env.ambient_light_energy = 0.36
-	env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
+	var is_compat := OS.has_feature("web") or RenderingServer.get_current_rendering_method() == "gl_compatibility"
+	var init_profile := _get_quality_profile()
+	MaterialLib.apply_quality_profile(init_profile)
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED if (is_compat or init_profile == "performance") else Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 0.84
+	env.tonemap_exposure = 0.82
 	_world_env.environment = env
 	add_child(_world_env)
 
 	_sun = DirectionalLight3D.new()
 	_sun.light_color = Color(1.0, 0.95, 0.85)
 	_sun.light_energy = 1.05
-	_sun.shadow_enabled = true
+	_sun.shadow_enabled = init_profile != "performance"
+	_sun.directional_shadow_max_distance = 28.0
+	_sun.shadow_bias = 0.03
+	_sun.shadow_normal_bias = 1.2
+	_sun.directional_shadow_fade_start = 0.82
+	_sun.directional_shadow_mode = (DirectionalLight3D.SHADOW_ORTHOGONAL if is_compat else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS) if init_profile == "quality" else DirectionalLight3D.SHADOW_ORTHOGONAL
+	_sun.shadow_blur = 1.8 if init_profile == "quality" else 1.5
 	_sun.rotation_degrees = Vector3(-42.0, 28.0, 0.0)
 	add_child(_sun)
 
@@ -321,6 +562,10 @@ func _setup_scene_nodes() -> void:
 	_cannon_pivot.position = CANNON_POS
 	_cannon_pivot.scale = Vector3.ONE * CANNON_SCALE
 	add_child(_cannon_pivot)
+
+	var cannon_ao := MaterialLib.create_contact_ao_mesh(1.35, 1.35, 0.85)
+	cannon_ao.position = Vector3(0.0, 0.01, 0.0)
+	_cannon_pivot.add_child(cannon_ao)
 
 	var cannon_glb := _instantiate_glb("res://assets/arcade/arcade_cannon.glb")
 	if cannon_glb != null:
@@ -368,7 +613,7 @@ func _setup_scene_nodes() -> void:
 	_muzzle_flash.visible = false
 	add_child(_muzzle_flash)
 
-	# 6. 16-dot Ballistic Trajectory Preview + Pulsing Reticle Ring
+	# 6. 16-dot Ballistic Trajectory Preview + Reticle Ring
 	_traj_dot_mat = StandardMaterial3D.new()
 	_traj_dot_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_traj_dot_mat.albedo_color = Color(1.0, 0.92, 0.46)
@@ -408,91 +653,83 @@ func _build_hud() -> void:
 	add_child(_hud_layer)
 
 	var root_ctl := Control.new()
+	_hud_root = root_ctl
 	root_ctl.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root_ctl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root_ctl.theme = UiTheme.build_app_theme(_is_rtl())
 	_hud_layer.add_child(root_ctl)
 
-	# --- TOP BAR (Clean Commercial Mobile Layout matching approved reference) ---
-	# Left: Red-Gold circular Settings button
+	# --- TOP BAR (Clean Calm Commercial Mobile Layout) ---
+	# Left: Circular Pause Button (freezes JoltPhysics via set_paused(true))
 	_btn_settings = Button.new()
-	_btn_settings.name = "BtnSettingsGear"
+	_btn_settings.name = "BtnPause"
 	_btn_settings.set_anchors_preset(Control.PRESET_TOP_LEFT)
-	_btn_settings.offset_left = 28.0
+	_btn_settings.offset_left = 26.0
 	_btn_settings.offset_top = 34.0
-	_btn_settings.offset_right = 118.0
-	_btn_settings.offset_bottom = 124.0
-	var gear_sb := StyleBoxFlat.new()
-	gear_sb.bg_color = Color(0.68, 0.08, 0.22, 0.96)
-	gear_sb.border_color = Color(0.98, 0.80, 0.24)
-	gear_sb.set_border_width_all(4)
-	gear_sb.set_corner_radius_all(45)
-	gear_sb.shadow_color = Color(0.04, 0.08, 0.18, 0.45)
-	gear_sb.shadow_size = 6
-	gear_sb.shadow_offset = Vector2(0, 4)
-	_btn_settings.add_theme_stylebox_override("normal", gear_sb)
-	var gear_h := gear_sb.duplicate() as StyleBoxFlat
-	gear_h.bg_color = gear_sb.bg_color.lightened(0.14)
-	_btn_settings.add_theme_stylebox_override("hover", gear_h)
-	_btn_settings.add_theme_stylebox_override("pressed", gear_sb)
+	_btn_settings.offset_right = 112.0
+	_btn_settings.offset_bottom = 120.0
+	var pause_sb := StyleBoxFlat.new()
+	pause_sb.bg_color = UiTheme.ROYAL_BLUE_DARK
+	pause_sb.border_color = UiTheme.GOLD_BRIGHT
+	pause_sb.set_border_width_all(2)
+	pause_sb.border_width_bottom = 5
+	pause_sb.set_corner_radius_all(43)
+	pause_sb.shadow_color = Color(0.03, 0.08, 0.22, 0.36)
+	pause_sb.shadow_size = 5
+	pause_sb.shadow_offset = Vector2(0, 3)
+	_btn_settings.add_theme_stylebox_override("normal", pause_sb)
+	var pause_h := pause_sb.duplicate() as StyleBoxFlat
+	pause_h.bg_color = UiTheme.ROYAL_BLUE
+	_btn_settings.add_theme_stylebox_override("hover", pause_h)
+	_btn_settings.add_theme_stylebox_override("pressed", pause_sb)
+	_btn_settings.add_theme_stylebox_override("focus", pause_sb)
+	_btn_settings.text = "||"
+	UiTheme.apply_text_style(_btn_settings, "numeric", false, UiTheme.TEXT_WHITE)
 	_btn_settings.pressed.connect(func():
 		_play_sfx("ui_click")
-		_settings_drawer.visible = not _settings_drawer.visible
-		if _lbl_hint != null:
-			_lbl_hint.visible = (not _settings_drawer.visible and shots_fired == 0 and registry.get_outcome().is_empty())
+		set_paused(not is_paused())
 	)
-	var gear_tex := _get_tex("res://assets/arcade/ico_gear_3d.png")
-	if gear_tex != null:
-		var gear_ico := TextureRect.new()
-		gear_ico.texture = gear_tex
-		gear_ico.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		gear_ico.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		gear_ico.set_anchors_preset(Control.PRESET_FULL_RECT)
-		gear_ico.offset_left = 14.0
-		gear_ico.offset_top = 14.0
-		gear_ico.offset_right = -14.0
-		gear_ico.offset_bottom = -14.0
-		gear_ico.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		_btn_settings.add_child(gear_ico)
 	root_ctl.add_child(_btn_settings)
 
-	# Center: Deep-Blue golden-rimmed Level pill + compact emerald Targets pill
+	# Center: Calm Royal-Blue Level pill + compact emerald Targets pill
 	var top_center := HBoxContainer.new()
 	top_center.set_anchors_preset(Control.PRESET_TOP_WIDE)
 	top_center.offset_top = 38.0
 	top_center.offset_bottom = 116.0
-	top_center.offset_left = 140.0
-	top_center.offset_right = -210.0
+	top_center.offset_left = 132.0
+	top_center.offset_right = -196.0
 	top_center.alignment = BoxContainer.ALIGNMENT_CENTER
 	top_center.add_theme_constant_override("separation", 12)
 	top_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root_ctl.add_child(top_center)
 
-	_lbl_level = _make_pill_label("الدور 1", Color(0.06, 0.20, 0.50, 0.96), 34, 3, 28)
+	_lbl_level = _make_pill_label("الدور 1", Color(0.07, 0.22, 0.54, 0.94), 28, 2, 24)
 	top_center.add_child(_lbl_level)
 
-	_lbl_targets = _make_pill_label("الأهداف: 14", Color(0.06, 0.50, 0.30, 0.94), 26, 2, 22)
+	_lbl_targets = _make_pill_label("الأهداف: 14", Color(0.07, 0.52, 0.34, 0.94), 24, 2, 22)
 	top_center.add_child(_lbl_targets)
 
-	# Right: Iconic Ruby-Red & Gold Balls Card ("الكرات" + bold number)
+	# Right: Refined Ruby-Red & Gold Balls Card
 	var balls_card := PanelContainer.new()
 	balls_card.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	balls_card.offset_right = -26.0
-	balls_card.offset_top = 24.0
-	balls_card.offset_left = -182.0
-	balls_card.offset_bottom = 158.0
+	balls_card.offset_right = -24.0
+	balls_card.offset_top = 26.0
+	balls_card.offset_left = -172.0
+	balls_card.offset_bottom = 152.0
 	balls_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var bcard_sb := StyleBoxFlat.new()
-	bcard_sb.bg_color = Color(0.68, 0.08, 0.22, 0.98)
-	bcard_sb.border_color = Color(0.98, 0.80, 0.24)
-	bcard_sb.set_border_width_all(4)
-	bcard_sb.set_corner_radius_all(26)
+	bcard_sb.bg_color = Color(0.72, 0.11, 0.24, 0.96)
+	bcard_sb.border_color = UiTheme.GOLD_BRIGHT
+	bcard_sb.set_border_width_all(2)
+	bcard_sb.border_width_bottom = 5
+	bcard_sb.set_corner_radius_all(24)
 	bcard_sb.content_margin_left = 8
 	bcard_sb.content_margin_right = 8
 	bcard_sb.content_margin_top = 4
 	bcard_sb.content_margin_bottom = 8
-	bcard_sb.shadow_color = Color(0.04, 0.08, 0.18, 0.45)
-	bcard_sb.shadow_size = 6
-	bcard_sb.shadow_offset = Vector2(0, 4)
+	bcard_sb.shadow_color = Color(0.03, 0.08, 0.20, 0.36)
+	bcard_sb.shadow_size = 5
+	bcard_sb.shadow_offset = Vector2(0, 3)
 	balls_card.add_theme_stylebox_override("panel", bcard_sb)
 	root_ctl.add_child(balls_card)
 
@@ -505,17 +742,15 @@ func _build_hud() -> void:
 	_lbl_balls_title = Label.new()
 	_lbl_balls_title.text = "الكرات"
 	_lbl_balls_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_lbl_balls_title.add_theme_font_size_override("font_size", 22)
-	_lbl_balls_title.add_theme_color_override("font_color", Color.WHITE)
-	_lbl_balls_title.add_theme_color_override("font_outline_color", Color(0.32, 0.02, 0.08))
-	_lbl_balls_title.add_theme_constant_override("outline_size", 4)
+	UiTheme.apply_text_style(_lbl_balls_title, "caption", _is_rtl(), Color.WHITE)
+	_lbl_balls_title.add_theme_font_size_override("font_size", 20)
 	bc_vbox.add_child(_lbl_balls_title)
 
 	var balls_num_box := PanelContainer.new()
 	balls_num_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var bnum_sb := StyleBoxFlat.new()
 	bnum_sb.bg_color = Color(0.99, 0.98, 0.96)
-	bnum_sb.set_corner_radius_all(18)
+	bnum_sb.set_corner_radius_all(16)
 	bnum_sb.content_margin_left = 10
 	bnum_sb.content_margin_right = 10
 	bnum_sb.content_margin_top = 0
@@ -527,93 +762,23 @@ func _build_hud() -> void:
 	_lbl_balls.text = "24"
 	_lbl_balls.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_lbl_balls.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_lbl_balls.add_theme_font_size_override("font_size", 52)
-	_lbl_balls.add_theme_color_override("font_color", Color(0.32, 0.05, 0.14))
-	_lbl_balls.add_theme_color_override("font_outline_color", Color(0.68, 0.08, 0.22))
-	_lbl_balls.add_theme_constant_override("outline_size", 2)
+	UiTheme.apply_text_style(_lbl_balls, "numeric", false, Color(0.32, 0.06, 0.16))
+	_lbl_balls.add_theme_font_size_override("font_size", 46)
 	balls_num_box.add_child(_lbl_balls)
-
-	# --- SETTINGS QUICK-DRAWER (Compact, clean, zero clutter on main screen) ---
-	_settings_drawer = PanelContainer.new()
-	_settings_drawer.name = "SettingsQuickDrawer"
-	_settings_drawer.set_anchors_preset(Control.PRESET_TOP_LEFT)
-	_settings_drawer.offset_left = 28.0
-	_settings_drawer.offset_top = 138.0
-	_settings_drawer.offset_right = 340.0
-	_settings_drawer.visible = false
-	var dr_sb := StyleBoxFlat.new()
-	dr_sb.bg_color = Color(0.06, 0.18, 0.44, 0.96)
-	dr_sb.border_color = Color(0.98, 0.80, 0.24)
-	dr_sb.set_border_width_all(4)
-	dr_sb.set_corner_radius_all(26)
-	dr_sb.set_content_margin_all(18)
-	_settings_drawer.add_theme_stylebox_override("panel", dr_sb)
-	root_ctl.add_child(_settings_drawer)
-
-	var dr_vbox := VBoxContainer.new()
-	dr_vbox.add_theme_constant_override("separation", 12)
-	_settings_drawer.add_child(dr_vbox)
-
-	_lbl_gold = _make_pill_label("2500", Color(0.76, 0.52, 0.06), 26, 2, 18)
-	dr_vbox.add_child(_lbl_gold)
-
-	_btn_restart = _make_pill_button("إعادة المحاولة", Color(0.78, 0.18, 0.24))
-	_btn_restart.pressed.connect(func():
-		_play_sfx("ui_click")
-		_settings_drawer.visible = false
-		load_level(current_level_id)
-	)
-	dr_vbox.add_child(_btn_restart)
-
-	_btn_prev_level = _make_pill_button("الدور السابق", Color(0.10, 0.30, 0.70))
-	_btn_prev_level.pressed.connect(func():
-		_play_sfx("ui_click")
-		_settings_drawer.visible = false
-		load_level(maxi(1, current_level_id - 1))
-	)
-	dr_vbox.add_child(_btn_prev_level)
-
-	_btn_next_level = _make_pill_button("الدور التالي", Color(0.10, 0.30, 0.70))
-	_btn_next_level.pressed.connect(func():
-		_play_sfx("ui_click")
-		_settings_drawer.visible = false
-		load_level(current_level_id + 1)
-	)
-	dr_vbox.add_child(_btn_next_level)
-
-	_btn_lang = _make_pill_button("EN", Color(0.38, 0.18, 0.68))
-	_btn_lang.pressed.connect(func():
-		_play_sfx("ui_click")
-		var gs := _gs()
-		var loc := _loc()
-		if gs != null and loc != null:
-			loc.call("apply_language", "en" if str(gs.get("language")) == "ar" else "ar")
-	)
-	dr_vbox.add_child(_btn_lang)
-
-	_btn_close_drawer = _make_pill_button("إغلاق", Color(0.24, 0.30, 0.44))
-	_btn_close_drawer.pressed.connect(func():
-		_play_sfx("ui_click")
-		_settings_drawer.visible = false
-	)
-	dr_vbox.add_child(_btn_close_drawer)
 
 	# --- SUBTLE AIM HINT (fades out after first shot) ---
 	_lbl_hint = Label.new()
 	_lbl_hint.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	_lbl_hint.offset_top = 176.0
-	_lbl_hint.offset_bottom = 228.0
-	_lbl_hint.offset_left = 150.0
-	_lbl_hint.offset_right = -150.0
+	_lbl_hint.offset_top = 172.0
+	_lbl_hint.offset_bottom = 224.0
+	_lbl_hint.offset_left = 140.0
+	_lbl_hint.offset_right = -140.0
 	_lbl_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_lbl_hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_lbl_hint.add_theme_font_size_override("font_size", 28)
-	_lbl_hint.add_theme_color_override("font_color", Color(1.0, 0.99, 0.94))
-	_lbl_hint.add_theme_color_override("font_outline_color", Color(0.04, 0.12, 0.30))
-	_lbl_hint.add_theme_constant_override("outline_size", 8)
+	UiTheme.apply_text_style(_lbl_hint, "subheading", _is_rtl(), Color(1.0, 0.99, 0.94))
 	var hint_sb := StyleBoxFlat.new()
-	hint_sb.bg_color = Color(0.04, 0.14, 0.36, 0.56)
-	hint_sb.set_corner_radius_all(22)
+	hint_sb.bg_color = Color(0.05, 0.16, 0.40, 0.62)
+	hint_sb.set_corner_radius_all(20)
 	hint_sb.content_margin_left = 20
 	hint_sb.content_margin_right = 20
 	hint_sb.content_margin_top = 6
@@ -623,11 +788,150 @@ func _build_hud() -> void:
 	root_ctl.add_child(_lbl_hint)
 
 	# --- 4 REAL INTERACTIVE CIRCULAR BOOSTERS FLANKING THE CANNON ---
-	# Positioned safely above app_shell's BtnArenaBackHome (bottom -104)
-	_add_booster_button(root_ctl, "bomb", "res://assets/icons/ico_mega.png", true, -328.0)
-	_add_booster_button(root_ctl, "rocket", "res://assets/icons/ico_rocket.png", true, -172.0)
-	_add_booster_button(root_ctl, "triple", "res://assets/icons/ico_triple.png", false, -328.0)
-	_add_booster_button(root_ctl, "mega", "res://assets/icons/ico_star.png", false, -172.0)
+	_add_booster_button(root_ctl, "bomb", "res://assets/icons/ico_mega.png", true, -296.0)
+	_add_booster_button(root_ctl, "rocket", "res://assets/icons/ico_rocket.png", true, -140.0)
+	_add_booster_button(root_ctl, "triple", "res://assets/icons/ico_triple.png", false, -296.0)
+	_add_booster_button(root_ctl, "mega", "res://assets/icons/ico_star.png", false, -140.0)
+
+	# --- PAUSE MODAL (Centered, freezes JoltPhysics & moving obstacles) ---
+	_pause_backdrop = ColorRect.new()
+	_pause_backdrop.name = "PauseBackdrop"
+	_pause_backdrop.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_pause_backdrop.color = Color(0.03, 0.08, 0.22, 0.62)
+	_pause_backdrop.visible = false
+	root_ctl.add_child(_pause_backdrop)
+
+	_pause_center = CenterContainer.new()
+	_pause_center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_pause_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_pause_center.visible = false
+	root_ctl.add_child(_pause_center)
+
+	_settings_drawer = PanelContainer.new()
+	_settings_drawer.name = "PauseModal"
+	_settings_drawer.custom_minimum_size = Vector2(560.0, 0.0)
+	_settings_drawer.visible = false
+	_settings_drawer.add_theme_stylebox_override("panel", UiTheme.make_panel_style(UiTheme.PANEL_BG, UiTheme.GOLD_BRIGHT, 28, 2, 28, 26))
+	_pause_center.add_child(_settings_drawer)
+
+	var dr_vbox := VBoxContainer.new()
+	dr_vbox.add_theme_constant_override("separation", 14)
+	_settings_drawer.add_child(dr_vbox)
+
+	_lbl_pause_title = Label.new()
+	_lbl_pause_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	UiTheme.apply_text_style(_lbl_pause_title, "display", _is_rtl(), UiTheme.TEXT_GOLD)
+	dr_vbox.add_child(_lbl_pause_title)
+
+	_lbl_gold = _make_pill_label("2500", Color(0.76, 0.52, 0.06), 22, 2, 18)
+	dr_vbox.add_child(_lbl_gold)
+
+	_btn_close_drawer = _make_3d_emerald_button(_tr_text("resume"))
+	_btn_close_drawer.name = "BtnPauseResume"
+	_btn_close_drawer.custom_minimum_size = Vector2(0.0, 74.0)
+	_btn_close_drawer.pressed.connect(func():
+		_play_sfx("ui_click")
+		set_paused(false)
+	)
+	dr_vbox.add_child(_btn_close_drawer)
+
+	_btn_restart = _make_pill_button(_tr_text("restart"), UiTheme.RUBY)
+	_btn_restart.name = "BtnPauseRestart"
+	_btn_restart.pressed.connect(func():
+		_play_sfx("ui_click")
+		load_level(current_level_id)
+	)
+	dr_vbox.add_child(_btn_restart)
+
+	var prefs_row := HBoxContainer.new()
+	prefs_row.add_theme_constant_override("separation", 12)
+	dr_vbox.add_child(prefs_row)
+
+	_btn_pause_sound = _make_pill_button(_tr_text("sound_on"), UiTheme.ROYAL_BLUE)
+	_btn_pause_sound.name = "BtnPauseSound"
+	_btn_pause_sound.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_btn_pause_sound.pressed.connect(func():
+		var gs := _gs()
+		if gs != null and gs.has_method("toggle_muted"):
+			var is_muted := bool(gs.call("toggle_muted"))
+			var sfx := _sfx()
+			if sfx != null and sfx.has_method("set_muted"):
+				sfx.call("set_muted", is_muted)
+		_play_sfx("ui_click")
+		_refresh_hud()
+	)
+	prefs_row.add_child(_btn_pause_sound)
+
+	_btn_lang = _make_pill_button("EN", UiTheme.AMETHYST)
+	_btn_lang.name = "BtnPauseLang"
+	_btn_lang.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_btn_lang.pressed.connect(func():
+		_play_sfx("ui_click")
+		var gs := _gs()
+		var loc := _loc()
+		if gs != null and loc != null:
+			loc.call("apply_language", "en" if str(gs.get("language")) == "ar" else "ar")
+	)
+	prefs_row.add_child(_btn_lang)
+
+	_btn_pause_quality = _make_pill_button(_tr_text("quality_balanced"), UiTheme.ROYAL_BLUE_DARK)
+	_btn_pause_quality.name = "BtnPauseQuality"
+	_btn_pause_quality.pressed.connect(func():
+		_play_sfx("ui_click")
+		var gs := _gs()
+		if gs != null and gs.has_method("set_quality_profile"):
+			var cur := _get_quality_profile()
+			var next_p := "balanced"
+			if cur == "performance":
+				next_p = "balanced"
+			elif cur == "balanced":
+				next_p = "quality"
+			else:
+				next_p = "performance"
+			gs.call("set_quality_profile", next_p)
+			_apply_quality_profile(true)
+		_refresh_hud()
+	)
+	dr_vbox.add_child(_btn_pause_quality)
+
+	_btn_pause_home = _make_pill_button(_tr_text("home"), Color(0.16, 0.28, 0.56))
+	_btn_pause_home.name = "BtnPauseHome"
+	_btn_pause_home.pressed.connect(func():
+		_play_sfx("ui_click")
+		set_paused(false)
+		request_exit_home.emit()
+	)
+	dr_vbox.add_child(_btn_pause_home)
+
+	# Subtle compact level nav row tucked at bottom of Pause modal
+	var lvl_row := HBoxContainer.new()
+	lvl_row.add_theme_constant_override("separation", 10)
+	dr_vbox.add_child(lvl_row)
+
+	_btn_prev_level = _make_pill_button("الدور السابق", Color(0.10, 0.26, 0.58))
+	_btn_prev_level.name = "BtnPausePrevLevel"
+	_btn_prev_level.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_btn_prev_level.custom_minimum_size = Vector2(0.0, 52.0)
+	_btn_prev_level.add_theme_font_size_override("font_size", 18)
+	_btn_prev_level.pressed.connect(func():
+		_play_sfx("ui_click")
+		load_level(maxi(1, current_level_id - 1))
+	)
+	lvl_row.add_child(_btn_prev_level)
+
+	_btn_next_level = _make_pill_button("الدور التالي", Color(0.10, 0.26, 0.58))
+	_btn_next_level.name = "BtnPauseNextLevel"
+	_btn_next_level.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_btn_next_level.custom_minimum_size = Vector2(0.0, 52.0)
+	_btn_next_level.add_theme_font_size_override("font_size", 18)
+	_btn_next_level.pressed.connect(func():
+		_play_sfx("ui_click")
+		var gs_n := _gs()
+		var max_lv := int(gs_n.get("highest_unlocked_level")) if gs_n != null else current_level_id
+		if current_level_id < max_lv:
+			load_level(current_level_id + 1)
+	)
+	lvl_row.add_child(_btn_next_level)
 
 	# --- VICTORY / DEFEAT OVERLAY CARD ---
 	var center_overlay := CenterContainer.new()
@@ -636,22 +940,13 @@ func _build_hud() -> void:
 	root_ctl.add_child(center_overlay)
 
 	_overlay_panel = PanelContainer.new()
-	_overlay_panel.custom_minimum_size = Vector2(680.0, 0.0)
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.06, 0.16, 0.42, 0.96)
-	sb.border_color = Color(0.98, 0.80, 0.22)
-	sb.set_border_width_all(6)
-	sb.set_corner_radius_all(36)
-	sb.set_content_margin_all(42)
-	sb.shadow_color = Color(0.02, 0.04, 0.10, 0.65)
-	sb.shadow_size = 18
-	sb.shadow_offset = Vector2(0, 10)
-	_overlay_panel.add_theme_stylebox_override("panel", sb)
+	_overlay_panel.custom_minimum_size = Vector2(640.0, 0.0)
+	_overlay_panel.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.06, 0.18, 0.46, 0.96), UiTheme.GOLD_BRIGHT, 30, 3, 36, 32))
 	_overlay_panel.visible = false
 	center_overlay.add_child(_overlay_panel)
 
 	var ov_vbox := VBoxContainer.new()
-	ov_vbox.add_theme_constant_override("separation", 20)
+	ov_vbox.add_theme_constant_override("separation", 18)
 	ov_vbox.alignment = BoxContainer.ALIGNMENT_CENTER
 	_overlay_panel.add_child(ov_vbox)
 
@@ -659,21 +954,19 @@ func _build_hud() -> void:
 	_victory_banner.texture = _get_tex("res://assets/arcade/title_ahsen_ar.png")
 	_victory_banner.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_victory_banner.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	_victory_banner.custom_minimum_size = Vector2(560.0, 260.0)
+	_victory_banner.custom_minimum_size = Vector2(520.0, 220.0)
 	_victory_banner.visible = false
 	ov_vbox.add_child(_victory_banner)
 
 	_lbl_overlay_title = Label.new()
 	_lbl_overlay_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_lbl_overlay_title.add_theme_font_size_override("font_size", 58)
-	_lbl_overlay_title.add_theme_color_override("font_color", Color(1.0, 0.86, 0.24))
-	_lbl_overlay_title.add_theme_color_override("font_outline_color", Color(0.18, 0.08, 0.02))
-	_lbl_overlay_title.add_theme_constant_override("outline_size", 6)
+	UiTheme.apply_text_style(_lbl_overlay_title, "display", _is_rtl(), UiTheme.TEXT_GOLD)
+	_lbl_overlay_title.add_theme_font_size_override("font_size", 46)
 	ov_vbox.add_child(_lbl_overlay_title)
 
 	_victory_stars_hbox = HBoxContainer.new()
 	_victory_stars_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	_victory_stars_hbox.add_theme_constant_override("separation", 20)
+	_victory_stars_hbox.add_theme_constant_override("separation", 18)
 	_victory_stars_hbox.visible = false
 	ov_vbox.add_child(_victory_stars_hbox)
 	var star_tex := _get_tex("res://assets/icons/ico_star.png")
@@ -682,19 +975,43 @@ func _build_hud() -> void:
 		srect.texture = star_tex
 		srect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		srect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		srect.custom_minimum_size = Vector2(98.0, 98.0)
+		srect.custom_minimum_size = Vector2(88.0, 88.0)
 		_victory_stars_hbox.add_child(srect)
 		_victory_star_icons.append(srect)
 
 	_lbl_overlay_sub = Label.new()
 	_lbl_overlay_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_lbl_overlay_sub.add_theme_font_size_override("font_size", 32)
-	_lbl_overlay_sub.add_theme_color_override("font_color", Color(0.95, 0.98, 1.0))
+	UiTheme.apply_text_style(_lbl_overlay_sub, "subheading", _is_rtl(), Color(0.95, 0.98, 1.0))
+	_lbl_overlay_sub.add_theme_font_size_override("font_size", 28)
 	ov_vbox.add_child(_lbl_overlay_sub)
 
-	_btn_overlay_action = _make_3d_emerald_button("الدور التالي")
+	_btn_overlay_action = _make_3d_emerald_button(_tr_text("next_level"))
+	_btn_overlay_action.name = "BtnOverlayPrimary"
 	_btn_overlay_action.pressed.connect(_on_overlay_action_pressed)
 	ov_vbox.add_child(_btn_overlay_action)
+
+	_overlay_secondary_row = HBoxContainer.new()
+	_overlay_secondary_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	_overlay_secondary_row.add_theme_constant_override("separation", 14)
+	ov_vbox.add_child(_overlay_secondary_row)
+
+	_btn_overlay_retry = _make_pill_button(_tr_text("retry"), UiTheme.ROYAL_BLUE)
+	_btn_overlay_retry.name = "BtnOverlayRetry"
+	_btn_overlay_retry.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_btn_overlay_retry.pressed.connect(func():
+		_play_sfx("ui_click")
+		load_level(current_level_id)
+	)
+	_overlay_secondary_row.add_child(_btn_overlay_retry)
+
+	_btn_overlay_home = _make_pill_button(_tr_text("home"), Color(0.16, 0.28, 0.56))
+	_btn_overlay_home.name = "BtnOverlayHome"
+	_btn_overlay_home.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_btn_overlay_home.pressed.connect(func():
+		_play_sfx("ui_click")
+		request_exit_home.emit()
+	)
+	_overlay_secondary_row.add_child(_btn_overlay_home)
 
 
 func _add_booster_button(parent_ctl: Control, booster_id: String, icon_path: String, is_left: bool, bottom_offset: float) -> void:
@@ -790,6 +1107,8 @@ func _add_booster_button(parent_ctl: Control, booster_id: String, icon_path: Str
 
 
 func _toggle_booster(booster_id: String) -> void:
+	if state in [GameplayState.RESOLVING, GameplayState.VICTORY, GameplayState.DEFEAT, GameplayState.PAUSED]:
+		return
 	if not registry.get_outcome().is_empty():
 		return
 	var left := int(_booster_counts.get(booster_id, 0))
@@ -838,18 +1157,18 @@ func _make_pill_label(text: String, bg: Color, font_size: int, border_w: int = 2
 	lbl.text = text
 	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	UiTheme.apply_text_style(lbl, "numeric", _is_rtl(), Color.WHITE)
 	lbl.add_theme_font_size_override("font_size", font_size)
-	lbl.add_theme_color_override("font_color", Color.WHITE)
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = bg
-	sb.border_color = Color(0.98, 0.80, 0.24, 0.95)
+	sb.border_color = UiTheme.GOLD_BRIGHT
 	sb.set_border_width_all(border_w)
 	sb.set_corner_radius_all(radius)
-	sb.content_margin_left = 20
-	sb.content_margin_right = 20
+	sb.content_margin_left = 18
+	sb.content_margin_right = 18
 	sb.content_margin_top = 8
 	sb.content_margin_bottom = 8
-	sb.shadow_color = Color(0.04, 0.08, 0.18, 0.38)
+	sb.shadow_color = Color(0.03, 0.08, 0.20, 0.32)
 	sb.shadow_size = 4
 	sb.shadow_offset = Vector2(0, 3)
 	lbl.add_theme_stylebox_override("normal", sb)
@@ -859,70 +1178,86 @@ func _make_pill_label(text: String, bg: Color, font_size: int, border_w: int = 2
 func _make_pill_button(text: String, bg: Color) -> Button:
 	var btn := Button.new()
 	btn.text = text
-	btn.add_theme_font_size_override("font_size", 26)
-	btn.add_theme_color_override("font_color", Color.WHITE)
+	btn.custom_minimum_size = Vector2(0.0, 62.0)
+	UiTheme.apply_text_style(btn, "button", _is_rtl(), Color.WHITE)
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = bg
-	sb.border_color = Color(0.98, 0.82, 0.28, 0.92)
-	sb.set_border_width_all(3)
+	sb.border_color = UiTheme.GOLD_BRIGHT
+	sb.set_border_width_all(2)
+	sb.border_width_bottom = 5
 	sb.set_corner_radius_all(20)
-	sb.content_margin_left = 18
-	sb.content_margin_right = 18
-	sb.content_margin_top = 10
+	sb.content_margin_left = 16
+	sb.content_margin_right = 16
+	sb.content_margin_top = 8
 	sb.content_margin_bottom = 10
 	btn.add_theme_stylebox_override("normal", sb)
 	var sb_h := sb.duplicate() as StyleBoxFlat
-	sb_h.bg_color = bg.lightened(0.14)
+	sb_h.bg_color = bg.lightened(0.10)
 	btn.add_theme_stylebox_override("hover", sb_h)
 	btn.add_theme_stylebox_override("pressed", sb)
+	btn.add_theme_stylebox_override("focus", sb)
 	return btn
 
 
 func _make_3d_emerald_button(text: String) -> Button:
 	var btn := Button.new()
 	btn.text = text
-	btn.custom_minimum_size = Vector2(380.0, 92.0)
-	btn.add_theme_font_size_override("font_size", 38)
-	btn.add_theme_color_override("font_color", Color.WHITE)
-	btn.add_theme_color_override("font_outline_color", Color(0.02, 0.24, 0.12))
-	btn.add_theme_constant_override("outline_size", 5)
+	btn.custom_minimum_size = Vector2(360.0, 82.0)
+	UiTheme.apply_text_style(btn, "button", _is_rtl(), Color.WHITE)
+	btn.add_theme_font_size_override("font_size", 28)
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.09, 0.72, 0.34)
-	sb.border_color = Color(0.98, 0.84, 0.28)
-	sb.set_border_width_all(4)
-	sb.border_width_bottom = 10
-	sb.set_corner_radius_all(32)
-	sb.shadow_color = Color(0.02, 0.18, 0.08, 0.55)
-	sb.shadow_size = 8
-	sb.shadow_offset = Vector2(0, 6)
+	sb.bg_color = UiTheme.EMERALD
+	sb.border_color = UiTheme.GOLD_BRIGHT
+	sb.set_border_width_all(2)
+	sb.border_width_bottom = 7
+	sb.set_corner_radius_all(26)
+	sb.shadow_color = Color(0.02, 0.16, 0.08, 0.42)
+	sb.shadow_size = 6
+	sb.shadow_offset = Vector2(0, 4)
 	btn.add_theme_stylebox_override("normal", sb)
 	var sb_h := sb.duplicate() as StyleBoxFlat
-	sb_h.bg_color = sb.bg_color.lightened(0.12)
+	sb_h.bg_color = sb.bg_color.lightened(0.10)
 	btn.add_theme_stylebox_override("hover", sb_h)
 	btn.add_theme_stylebox_override("pressed", sb)
+	btn.add_theme_stylebox_override("focus", sb)
 	return btn
 
 
 func load_level(level_id: int) -> void:
 	_clear_level()
+	_set_simulation_nodes_paused(false)
+	_set_physics_space_active(true)
 	current_level_id = maxi(1, level_id)
 	current_level_data = LevelLoader.get_level(current_level_id)
 	current_run_id = "lv%d_%d" % [current_level_id, Time.get_ticks_msec()]
 	balls_left = int(current_level_data.get("balls", 20))
 	shots_fired = 0
 	active_projectiles = 0
+	fire_timer = 0.0
 	elapsed_level_time = 0.0
+	is_pointer_down = false
 	_defeat_delay_timer = 0.0
+	_resolving_elapsed = 0.0
+	_settle_stable_elapsed = 0.0
+	_pending_chain_blasts.clear()
 	_armed_booster = ""
 	_muzzle_flash_timer = 0.0
+	_state_before_pause = GameplayState.READY
+	state = GameplayState.READY
 	if _muzzle_flash != null:
 		_muzzle_flash.visible = false
+	_hide_trajectory()
 	registry.reset()
 	if _overlay_panel != null:
 		_overlay_panel.visible = false
+	if _pause_backdrop != null:
+		_pause_backdrop.visible = false
+	if _pause_center != null:
+		_pause_center.visible = false
 	if _settings_drawer != null:
 		_settings_drawer.visible = false
 
+	_apply_quality_profile(false)
 	_apply_cannon_aim(0.0, 0.22)
 	_apply_environment(str(current_level_data.get("env", "oasis")))
 	_spawn_tables(current_level_data.get("tables", []))
@@ -935,11 +1270,26 @@ func load_level(level_id: int) -> void:
 
 
 func _clear_level() -> void:
+	_pending_chain_blasts.clear()
 	_moving_bodies.clear()
+	for p in _active_pieces:
+		if p != null and is_instance_valid(p):
+			if p.piece_impacted.is_connected(_on_piece_impacted):
+				p.piece_impacted.disconnect(_on_piece_impacted)
+			if p.piece_destroyed.is_connected(_on_piece_destroyed):
+				p.piece_destroyed.disconnect(_on_piece_destroyed)
+			if p.tnt_detonated.is_connected(_on_tnt_detonated):
+				p.tnt_detonated.disconnect(_on_tnt_detonated)
 	_active_pieces.clear()
 	for child in _level_root.get_children():
 		child.queue_free()
 	for child in _projectiles_root.get_children():
+		if child is ProjectileBall:
+			var pb := child as ProjectileBall
+			if pb.projectile_expired.is_connected(_on_projectile_expired):
+				pb.projectile_expired.disconnect(_on_projectile_expired)
+			if pb.special_impact.is_connected(_on_projectile_special_impact):
+				pb.special_impact.disconnect(_on_projectile_special_impact)
 		child.queue_free()
 	if _vfx_spawner != null and _vfx_spawner.has_method("clear_all"):
 		_vfx_spawner.call("clear_all")
@@ -949,387 +1299,39 @@ func _apply_environment(env_name: String) -> void:
 	var bg_path: String = str(ENV_BG_MAP.get(env_name, ENV_BG_MAP["oasis"]))
 	var tex := _get_tex(bg_path)
 	if tex != null:
-		var mat := StandardMaterial3D.new()
-		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		mat.albedo_texture = tex
+		var mat := _get_mat("env_bg_" + env_name, func() -> StandardMaterial3D:
+			var m := StandardMaterial3D.new()
+			m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			m.albedo_texture = tex
+			return m
+		)
 		_backdrop_mesh.material_override = mat
 
 
 # ==================== MATERIAL MAPPING HELPERS (NO FLAT OVERRIDES!) ====================
 
 func _apply_cannon_materials(root_node: Node3D) -> void:
-	var gold_mat := _get_mat("cannon_gold", func() -> StandardMaterial3D:
-		var m := StandardMaterial3D.new()
-		m.albedo_color = Color(0.98, 0.76, 0.20)
-		m.metallic = 0.36
-		m.roughness = 0.22
-		m.emission_enabled = true
-		m.emission = Color(0.92, 0.60, 0.10)
-		m.emission_energy_multiplier = 0.09
-		return m
-	)
-	var red_mat := _get_mat("cannon_red", func() -> StandardMaterial3D:
-		var m := StandardMaterial3D.new()
-		m.albedo_color = Color(0.851, 0.110, 0.157)
-		m.metallic = 0.14
-		m.roughness = 0.20
-		m.clearcoat_enabled = true
-		m.clearcoat = 0.65
-		return m
-	)
-	var blue_mat := _get_mat("cannon_blue", func() -> StandardMaterial3D:
-		var m := StandardMaterial3D.new()
-		m.albedo_color = Color(0.043, 0.424, 1.0)
-		m.metallic = 0.16
-		m.roughness = 0.20
-		m.clearcoat_enabled = true
-		m.clearcoat = 0.65
-		return m
-	)
-	var bore_mat := _get_mat("cannon_bore", func() -> StandardMaterial3D:
-		var m := StandardMaterial3D.new()
-		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		m.albedo_color = Color(0.04, 0.04, 0.08)
-		return m
-	)
-	for child in root_node.find_children("*", "MeshInstance3D", true, false):
-		var mi := child as MeshInstance3D
-		if mi.mesh == null:
-			continue
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-		for s in range(mi.mesh.get_surface_count()):
-			var base := mi.mesh.surface_get_material(s)
-			var nm := base.resource_name if base != null else ""
-			if nm.contains("Gold"):
-				mi.set_surface_override_material(s, gold_mat)
-			elif nm.contains("Red"):
-				mi.set_surface_override_material(s, red_mat)
-			elif nm.contains("Blue"):
-				mi.set_surface_override_material(s, blue_mat)
-			elif nm.contains("Bore"):
-				mi.set_surface_override_material(s, bore_mat)
+	MaterialLib.apply_cannon_materials(root_node)
 
 
 func _get_table_material(key: String) -> StandardMaterial3D:
-	return _get_mat("tbl_" + key, func() -> StandardMaterial3D:
-		var m := StandardMaterial3D.new()
-		match key:
-			"Marble":
-				m.albedo_texture = _get_tex("res://assets/arcade/tex_marble_cream.jpg")
-				m.albedo_color = Color(0.95, 0.92, 0.87)
-				m.roughness = 0.40
-				m.metallic = 0.02
-			"Sand":
-				m.albedo_texture = _get_tex("res://assets/arcade/tex_sandstone_egy.jpg")
-				m.roughness = 0.52
-				m.metallic = 0.02
-			"Gold":
-				m.albedo_color = Color(0.96, 0.74, 0.20)
-				m.metallic = 0.36
-				m.roughness = 0.22
-				m.emission_enabled = true
-				m.emission = Color(0.90, 0.58, 0.08)
-				m.emission_energy_multiplier = 0.08
-			"Turq":
-				m.albedo_color = Color(0.110, 0.698, 0.667)
-				m.roughness = 0.24
-				m.metallic = 0.14
-			"Emerald":
-				m.albedo_color = Color(0.071, 0.471, 0.345)
-				m.roughness = 0.26
-				m.metallic = 0.14
-			"Wood":
-				m.albedo_texture = _get_tex("res://assets/arcade/tex_stylized_oak.jpg")
-				m.roughness = 0.38
-				m.metallic = 0.04
-			"Cream":
-				m.albedo_color = Color(0.988, 0.957, 0.902)
-				m.roughness = 0.45
-				m.metallic = 0.02
-			"Crimson":
-				m.albedo_color = Color(0.698, 0.133, 0.173)
-				m.roughness = 0.28
-				m.metallic = 0.10
-			"Lapis":
-				m.albedo_color = Color(0.125, 0.306, 0.761)
-				m.roughness = 0.28
-				m.metallic = 0.12
-			"Ice":
-				m.albedo_texture = _get_tex("res://assets/arcade/tex_ice_crystal.jpg")
-				m.roughness = 0.12
-				m.metallic = 0.08
-			"Crystal":
-				m.albedo_color = Color(0.125, 0.753, 0.902, 0.88)
-				m.roughness = 0.08
-				m.metallic = 0.18
-				m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		return m
-	)
+	return MaterialLib.get_table_material(key)
 
 
 func _apply_table_materials(root_node: Node3D) -> void:
-	const KEYS := ["Marble", "Sand", "Gold", "Turq", "Emerald", "Wood", "Cream", "Crimson", "Lapis", "Ice", "Crystal"]
-	for child in root_node.find_children("*", "MeshInstance3D", true, false):
-		var mi := child as MeshInstance3D
-		if mi.mesh == null:
-			continue
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-		for s in range(mi.mesh.get_surface_count()):
-			var base := mi.mesh.surface_get_material(s)
-			var nm := base.resource_name if base != null else ""
-			for k in KEYS:
-				if nm.contains(k):
-					mi.set_surface_override_material(s, _get_table_material(k))
-					break
+	MaterialLib.apply_table_materials(root_node)
 
 
 func _apply_anchor_materials(root_node: Node3D) -> void:
-	var b_mat := _get_mat("ap_bronze", func() -> StandardMaterial3D:
-		var m := StandardMaterial3D.new()
-		m.albedo_color = Color(0.56, 0.42, 0.24)
-		m.metallic = 0.28
-		m.roughness = 0.34
-		return m
-	)
-	var g_mat := _get_mat("ap_gold", func() -> StandardMaterial3D:
-		var m := StandardMaterial3D.new()
-		m.albedo_color = Color(0.96, 0.74, 0.20)
-		m.metallic = 0.36
-		m.roughness = 0.22
-		m.emission_enabled = true
-		m.emission = Color(0.90, 0.58, 0.08)
-		m.emission_energy_multiplier = 0.08
-		return m
-	)
-	var t_mat := _get_mat("ap_teal", func() -> StandardMaterial3D:
-		var m := StandardMaterial3D.new()
-		m.albedo_color = Color(0.110, 0.698, 0.667)
-		m.roughness = 0.24
-		m.metallic = 0.14
-		return m
-	)
-	for child in root_node.find_children("*", "MeshInstance3D", true, false):
-		var mi := child as MeshInstance3D
-		if mi.mesh == null:
-			continue
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-		for s in range(mi.mesh.get_surface_count()):
-			var base := mi.mesh.surface_get_material(s)
-			var nm := base.resource_name if base != null else ""
-			if nm.contains("Gold"):
-				mi.set_surface_override_material(s, g_mat)
-			elif nm.contains("Teal"):
-				mi.set_surface_override_material(s, t_mat)
-			else:
-				mi.set_surface_override_material(s, b_mat)
+	MaterialLib.apply_anchor_materials(root_node)
 
 
 func _apply_piece_materials(root_node: Node3D, kind: String, color_name: String, variant: String = "w1") -> void:
-	for child in root_node.find_children("*", "MeshInstance3D", true, false):
-		var mi := child as MeshInstance3D
-		if mi.mesh == null:
-			continue
-		var is_glass_mesh := false
-		for s in range(mi.mesh.get_surface_count()):
-			var base := mi.mesh.surface_get_material(s)
-			var nm := base.resource_name if base != null else ""
-			var mapped := _resolve_piece_surface_material(kind, nm, color_name, variant)
-			if mapped != null:
-				mi.set_surface_override_material(s, mapped)
-				if nm.contains("Glass"):
-					is_glass_mesh = true
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if is_glass_mesh else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	MaterialLib.apply_piece_materials(root_node, kind, color_name, variant)
 
 
 func _resolve_piece_surface_material(kind: String, surf_name: String, color_name: String, variant: String) -> StandardMaterial3D:
-	var c_key := color_name if COLOR_MAP.has(color_name) else "blue"
-	var col_main: Color = COLOR_MAP[c_key]
-	var col_dark: Color = COLOR_DARK.get(c_key, Color(0.06, 0.28, 0.65))
-
-	if kind in ["can", "coneCan"]:
-		if surf_name.contains("Rim"):
-			return _get_mat("can_rim", func() -> StandardMaterial3D:
-				var m := StandardMaterial3D.new()
-				m.albedo_color = Color(0.086, 0.427, 0.910)
-				m.roughness = 0.22
-				m.metallic = 0.28
-				return m
-			)
-		return _get_mat("can_wavy", func() -> StandardMaterial3D:
-			var m := StandardMaterial3D.new()
-			m.albedo_texture = _get_tex("res://assets/arcade/tex_can_wavy.png")
-			m.albedo_color = Color(0.88, 0.93, 1.0)
-			m.roughness = 0.30
-			m.metallic = 0.10
-			return m
-		)
-
-	if kind == "colorBox":
-		if surf_name.contains("Crown"):
-			var is_y := c_key == "yellow"
-			return _get_mat("cb_crown_%s" % c_key, func() -> StandardMaterial3D:
-				var m := StandardMaterial3D.new()
-				m.albedo_color = Color(0.76, 0.42, 0.04) if is_y else Color(0.98, 0.76, 0.20)
-				m.metallic = 0.28 if is_y else 0.36
-				m.roughness = 0.20
-				m.emission_enabled = not is_y
-				m.emission = Color(0.92, 0.60, 0.10)
-				m.emission_energy_multiplier = 0.09
-				return m
-			)
-		if surf_name.contains("Stud"):
-			return _get_mat("cb_stud", func() -> StandardMaterial3D:
-				var m := StandardMaterial3D.new()
-				m.albedo_color = Color(0.96, 0.74, 0.22)
-				m.metallic = 0.36
-				m.roughness = 0.22
-				m.emission_enabled = true
-				m.emission = Color(0.90, 0.58, 0.10)
-				m.emission_energy_multiplier = 0.08
-				return m
-			)
-		if surf_name.contains("Trim"):
-			return _get_mat("cb_trim", func() -> StandardMaterial3D:
-				var m := StandardMaterial3D.new()
-				m.albedo_color = Color(0.996, 0.996, 0.996)
-				m.roughness = 0.22
-				m.metallic = 0.06
-				return m
-			)
-		if surf_name.contains("Inlay"):
-			return _get_mat("cb_inlay_%s" % c_key, func() -> StandardMaterial3D:
-				var m := StandardMaterial3D.new()
-				m.albedo_color = col_dark
-				m.roughness = 0.24
-				m.metallic = 0.04
-				return m
-			)
-		return _get_mat("cb_outer_%s" % c_key, func() -> StandardMaterial3D:
-			var m := StandardMaterial3D.new()
-			m.albedo_color = col_main
-			m.roughness = 0.16
-			m.metallic = 0.06
-			m.clearcoat_enabled = true
-			m.clearcoat = 0.65
-			return m
-		)
-
-	if kind == "colorBeam":
-		if surf_name.contains("Inner"):
-			return _get_mat("cb_inlay_%s" % c_key, func() -> StandardMaterial3D:
-				var m := StandardMaterial3D.new()
-				m.albedo_color = col_dark
-				m.roughness = 0.24
-				m.metallic = 0.04
-				return m
-			)
-		return _get_mat("cb_outer_%s" % c_key, func() -> StandardMaterial3D:
-			var m := StandardMaterial3D.new()
-			m.albedo_color = col_main
-			m.roughness = 0.16
-			m.metallic = 0.06
-			m.clearcoat_enabled = true
-			m.clearcoat = 0.65
-			return m
-		)
-
-	if kind == "woodBox":
-		var is_w3 := variant == "w3"
-		if surf_name.contains("Bronze"):
-			return _get_mat("w_bronze", func() -> StandardMaterial3D:
-				var m := StandardMaterial3D.new()
-				m.albedo_color = Color(0.56, 0.38, 0.22)
-				m.metallic = 0.28
-				m.roughness = 0.34
-				return m
-			)
-		if surf_name.contains("Brass") or surf_name.contains("Rivet"):
-			return _get_mat("w_brass", func() -> StandardMaterial3D:
-				var m := StandardMaterial3D.new()
-				m.albedo_color = Color(0.98, 0.80, 0.32)
-				m.metallic = 0.34
-				m.roughness = 0.22
-				m.emission_enabled = true
-				m.emission = Color(1.0, 0.72, 0.16)
-				m.emission_energy_multiplier = 0.14
-				return m
-			)
-		var tex_path := "res://assets/arcade/tex_stylized_maple.jpg" if is_w3 else "res://assets/arcade/tex_stylized_oak.jpg"
-		if surf_name.contains("Frame"):
-			return _get_mat("w_frame_%s" % variant, func() -> StandardMaterial3D:
-				var m := StandardMaterial3D.new()
-				m.albedo_texture = _get_tex(tex_path)
-				m.albedo_color = Color(0.957, 0.824, 0.667)
-				m.roughness = 0.40
-				m.metallic = 0.02
-				return m
-			)
-		return _get_mat("w_panel_%s" % variant, func() -> StandardMaterial3D:
-			var m := StandardMaterial3D.new()
-			m.albedo_texture = _get_tex(tex_path)
-			m.albedo_color = Color(0.918, 0.725, 0.502) if is_w3 else Color(0.863, 0.600, 0.337)
-			m.roughness = 0.46
-			m.metallic = 0.02
-			return m
-		)
-
-	if kind == "woodBeam":
-		var is_w3 := variant == "w3"
-		var tex_path := "res://assets/arcade/tex_stylized_maple.jpg" if is_w3 else "res://assets/arcade/tex_stylized_oak.jpg"
-		return _get_mat("wb_%s" % variant, func() -> StandardMaterial3D:
-			var m := StandardMaterial3D.new()
-			m.albedo_texture = _get_tex(tex_path)
-			m.albedo_color = Color(0.941, 0.788, 0.616)
-			m.roughness = 0.42
-			m.metallic = 0.02
-			return m
-		)
-
-	if kind == "waveBlock":
-		return _get_mat("wave_stone", func() -> StandardMaterial3D:
-			var m := StandardMaterial3D.new()
-			m.albedo_texture = _get_tex("res://assets/arcade/tex_wave_cube.jpg")
-			m.roughness = 0.26
-			m.metallic = 0.06
-			return m
-		)
-
-	if kind in ["jamJar", "jarTall", "jarWide", "jarRound"]:
-		var lid_key := c_key if JAR_CORE_MAP.has(c_key) else "blue"
-		if surf_name.contains("Lid"):
-			return _get_mat("jar_lid_%s" % lid_key, func() -> StandardMaterial3D:
-				var m := StandardMaterial3D.new()
-				var tex := _get_tex("res://assets/arcade/tex_lid_%s.png" % lid_key)
-				if tex != null:
-					m.albedo_texture = tex
-				else:
-					m.albedo_color = JAR_CORE_MAP[lid_key]
-				m.roughness = 0.20
-				m.metallic = 0.10
-				return m
-			)
-		if surf_name.contains("Glass"):
-			return _get_mat("jar_glass", func() -> StandardMaterial3D:
-				var m := StandardMaterial3D.new()
-				m.albedo_color = Color(1.0, 1.0, 1.0, 0.14)
-				m.roughness = 0.04
-				m.metallic = 0.24
-				m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-				m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-				m.render_priority = 2
-				return m
-			)
-		return _get_mat("jar_core_%s" % lid_key, func() -> StandardMaterial3D:
-			var m := StandardMaterial3D.new()
-			m.albedo_color = JAR_CORE_MAP[lid_key]
-			m.roughness = 0.16
-			m.metallic = 0.04
-			m.clearcoat_enabled = true
-			m.clearcoat = 0.45
-			return m
-		)
-
-	return null
+	return MaterialLib.get_piece_material(kind, surf_name, color_name, variant)
 
 
 # ==================== TABLES, PEDESTALS, SHELVES, ANCHORS & SHIELDS ====================
@@ -1490,15 +1492,26 @@ func _spawn_tables(tables: Array) -> void:
 			else:
 				_build_floating_pedestal(body, t, w, d, h)
 
+		if move_amp <= 0.001:
+			var deck_ao := MaterialLib.create_contact_ao_mesh(w * 0.44, d * 0.42, 0.30)
+			deck_ao.position = Vector3(0.0, h * 0.5 + 0.004, 0.0)
+			body.add_child(deck_ao)
+
 		_level_root.add_child(body)
 		if move_amp > 0.001:
 			_moving_bodies.append({
 				"body": body,
 				"base_pos": base_pos,
+				"prev_pos": base_pos,
+				"velocity": Vector3.ZERO,
 				"axis": move_axis,
 				"amp": move_amp,
 				"speed": move_speed,
 				"phase": move_phase,
+				"is_surface": true,
+				"half_w": w * 0.5,
+				"half_d": d * 0.5,
+				"top_offset_y": h * 0.5,
 			})
 
 		# Elevated fixed shelves (e.g. Lv5, Lv10) with matching physical colliders & stylized legs
@@ -1671,15 +1684,9 @@ func _spawn_anchors(anchors: Array) -> void:
 
 
 func _spawn_shields(shields: Array) -> void:
-	var frame_mat := _get_table_material("Gold")
-	var plate_mat := _get_mat("shield_bronze", func() -> StandardMaterial3D:
-		var m := StandardMaterial3D.new()
-		m.albedo_color = Color(0.68, 0.46, 0.20)
-		m.metallic = 0.30
-		m.roughness = 0.30
-		return m
-	)
-	var gem_mat := _get_table_material("Turq")
+	var frame_mat := MaterialLib.get_shield_material("frame")
+	var plate_mat := MaterialLib.get_shield_material("plate")
+	var gem_mat := MaterialLib.get_shield_material("gem")
 
 	var phys := PhysicsMaterial.new()
 	phys.friction = 0.30
@@ -1737,10 +1744,16 @@ func _spawn_shields(shields: Array) -> void:
 			_moving_bodies.append({
 				"body": body,
 				"base_pos": base_pos,
+				"prev_pos": base_pos,
+				"velocity": Vector3.ZERO,
 				"axis": str(s.get("moveAxis", s.get("axis", "x"))),
 				"amp": amp,
 				"speed": float(s.get("moveSpeed", s.get("speed", 1.35))),
 				"phase": float(s.get("movePhase", s.get("phase", 0.0))),
+				"is_surface": false,
+				"half_w": w * 0.5,
+				"half_d": d * 0.5,
+				"top_offset_y": h * 0.5,
 			})
 
 
@@ -1769,8 +1782,27 @@ func _spawn_pieces(pieces: Array) -> void:
 			shape = bs
 
 		var pmat := PhysicsMaterial.new()
-		pmat.friction = 0.62 if kind in ["woodBox", "woodBeam", "colorBox", "waveBlock"] else 0.50
-		pmat.bounce = 0.08 if kind in ["jarRound", "jarTall", "jarWide", "jamJar"] else 0.16
+		if kind == "waveBlock":
+			pmat.friction = 0.72
+			pmat.bounce = 0.06
+		elif kind in ["woodBox", "woodBeam"]:
+			pmat.friction = 0.66
+			pmat.bounce = 0.09
+		elif kind == "goldTarget":
+			pmat.friction = 0.64
+			pmat.bounce = 0.08
+		elif kind == "colorBox":
+			pmat.friction = 0.62
+			pmat.bounce = 0.11
+		elif kind == "tntBarrel":
+			pmat.friction = 0.60
+			pmat.bounce = 0.10
+		elif kind in ["jarRound", "jarTall", "jarWide", "jamJar"]:
+			pmat.friction = 0.55
+			pmat.bounce = 0.05
+		else:
+			pmat.friction = 0.56
+			pmat.bounce = 0.18
 
 		var visual := _create_piece_visual(kind, Vector3(w, h, d), col_name, variant)
 		piece.setup(p, visual, shape, pmat)
@@ -1779,6 +1811,7 @@ func _spawn_pieces(pieces: Array) -> void:
 		piece.position = pos
 		piece.initial_pos = pos
 		piece.rotation = Vector3(float(p.get("rotX", 0.0)), float(p.get("rotY", 0.0)), float(p.get("rotZ", 0.0)))
+		piece.piece_impacted.connect(_on_piece_impacted)
 		piece.piece_destroyed.connect(_on_piece_destroyed)
 		piece.tnt_detonated.connect(_on_tnt_detonated)
 		_level_root.add_child(piece)
@@ -1873,9 +1906,21 @@ func _build_wood_beam_visual(dims: Vector3, variant: String) -> Node3D:
 
 
 func _build_tnt_barrel_visual(dims: Vector3) -> Node3D:
+	var inst := _instantiate_glb(str(PIECE_GLB_MAP.get("tntBarrel", "")))
+	if inst != null:
+		var aabb := _compute_hierarchy_aabb(inst, PackedStringArray(["TNT_Fuse_Rope", "TntSpark", "TNT_Cork_Bung"]))
+		if aabb.size.x > 0.01 and aabb.size.y > 0.01 and aabb.size.z > 0.01:
+			inst.scale = Vector3(dims.x / aabb.size.x, dims.y / aabb.size.y, dims.z / aabb.size.z)
+			inst.position = -aabb.get_center() * inst.scale
+		MaterialLib.enhance_glb_pbr_materials(inst, "tntBarrel")
+		for child in inst.find_children("*", "MeshInstance3D", true, false):
+			var mi := child as MeshInstance3D
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if mi.name != "TntSpark" else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		return inst
+
+	# Fallback procedural cylinder if GLB missing
 	var g := Node3D.new()
 	var rad := minf(dims.x, dims.z) * 0.48
-
 	var body_mat := _get_mat("tnt_body", func() -> StandardMaterial3D:
 		var m := StandardMaterial3D.new()
 		m.albedo_texture = _get_tex("res://assets/arcade/tex_tnt_barrel.png")
@@ -1891,124 +1936,66 @@ func _build_tnt_barrel_visual(dims: Vector3) -> Node3D:
 		m.metallic = 0.12
 		return m
 	)
-	var gold_mat := _get_mat("tnt_hoop", func() -> StandardMaterial3D:
-		var m := StandardMaterial3D.new()
-		m.albedo_color = Color(0.96, 0.74, 0.20)
-		m.metallic = 0.36
-		m.roughness = 0.22
-		m.emission_enabled = true
-		m.emission = Color(0.90, 0.58, 0.08)
-		m.emission_energy_multiplier = 0.08
-		return m
-	)
-	var fuse_mat := _get_mat("tnt_fuse", func() -> StandardMaterial3D:
-		var m := StandardMaterial3D.new()
-		m.albedo_color = Color(0.875, 0.827, 0.706)
-		m.roughness = 0.80
-		return m
-	)
 	var spark_mat := _get_mat("tnt_spark", func() -> StandardMaterial3D:
 		var m := StandardMaterial3D.new()
 		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		m.albedo_color = Color(1.0, 0.84, 0.22)
 		return m
 	)
-
 	var cyl := MeshInstance3D.new()
 	var cm := CylinderMesh.new()
 	cm.top_radius = rad * 0.94
 	cm.bottom_radius = rad * 0.94
 	cm.height = dims.y * 0.94
-	cm.radial_segments = 24
+	cm.radial_segments = 20
 	cm.material = body_mat
 	cyl.mesh = cm
 	cyl.rotation_degrees.y = 90.0
 	cyl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	g.add_child(cyl)
-
-	# Clean dark-wood top & bottom lids so side TNT texture doesn't smear onto caps
-	for cap_s: float in [-1.0, 1.0]:
-		var cap := MeshInstance3D.new()
-		var dm := CylinderMesh.new()
-		dm.top_radius = rad * 0.945
-		dm.bottom_radius = rad * 0.945
-		dm.height = 0.032
-		dm.radial_segments = 24
-		dm.material = cap_mat
-		cap.mesh = dm
-		cap.position.y = cap_s * (dims.y * 0.46)
-		g.add_child(cap)
-
-	# Two gleaming 24K gold containment hoops
-	for yf: float in [-0.30, 0.30]:
-		var hoop := MeshInstance3D.new()
-		var tm := TorusMesh.new()
-		tm.inner_radius = rad * 0.92
-		tm.outer_radius = rad * 1.02
-		tm.material = gold_mat
-		hoop.mesh = tm
-		hoop.position.y = dims.y * yf
-		g.add_child(hoop)
-
-	# Top fuse + animated glowing ember spark
-	var fuse := MeshInstance3D.new()
-	var fm := CylinderMesh.new()
-	fm.top_radius = 0.022
-	fm.bottom_radius = 0.025
-	fm.height = 0.12
-	fm.material = fuse_mat
-	fuse.mesh = fm
-	fuse.position.y = dims.y * 0.50
-	g.add_child(fuse)
-
+	var cap := MeshInstance3D.new()
+	var dm := CylinderMesh.new()
+	dm.top_radius = rad * 0.945
+	dm.bottom_radius = rad * 0.945
+	dm.height = 0.032
+	dm.material = cap_mat
+	cap.mesh = dm
+	cap.position.y = dims.y * 0.46
+	g.add_child(cap)
 	var spark := MeshInstance3D.new()
 	spark.name = "TntSpark"
 	var sm := SphereMesh.new()
 	sm.radius = 0.072
 	sm.height = 0.144
-	sm.radial_segments = 4
-	sm.rings = 1
 	sm.material = spark_mat
 	spark.mesh = sm
-	spark.position.y = dims.y * 0.57
+	spark.position.y = dims.y * 0.56
 	g.add_child(spark)
 	return g
 
 
 func _build_gold_relic_visual(dims: Vector3) -> Node3D:
+	var inst := _instantiate_glb(str(PIECE_GLB_MAP.get("goldTarget", "")))
+	if inst != null:
+		var aabb := _compute_hierarchy_aabb(inst, PackedStringArray(["RelicJewel"]))
+		if aabb.size.x > 0.01 and aabb.size.y > 0.01 and aabb.size.z > 0.01:
+			inst.scale = Vector3(dims.x / aabb.size.x, dims.y / aabb.size.y, dims.z / aabb.size.z)
+			inst.position = -aabb.get_center() * inst.scale
+		MaterialLib.enhance_glb_pbr_materials(inst, "goldTarget")
+		for child in inst.find_children("*", "MeshInstance3D", true, false):
+			var mi := child as MeshInstance3D
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		return inst
+
+	# Fallback box if GLB missing
 	var g := Node3D.new()
 	var face_mat := _get_mat("gold_relic_face", func() -> StandardMaterial3D:
 		var m := StandardMaterial3D.new()
 		m.albedo_texture = _get_tex("res://assets/arcade/tex_gold_relic.png")
-		m.uv1_scale = Vector3(3.0, 2.0, 1.0)
 		m.metallic = 0.30
 		m.roughness = 0.22
-		m.emission_enabled = true
-		m.emission = Color(0.88, 0.62, 0.12)
-		m.emission_energy_multiplier = 0.08
 		return m
 	)
-	var gold_mat := _get_mat("relic_gold_trim", func() -> StandardMaterial3D:
-		var m := StandardMaterial3D.new()
-		m.albedo_color = Color(0.98, 0.76, 0.20)
-		m.metallic = 0.36
-		m.roughness = 0.20
-		m.emission_enabled = true
-		m.emission = Color(0.90, 0.58, 0.10)
-		m.emission_energy_multiplier = 0.09
-		return m
-	)
-	var gem_mat := _get_mat("relic_gem", func() -> StandardMaterial3D:
-		var m := StandardMaterial3D.new()
-		m.albedo_color = Color(0.149, 0.941, 0.902)
-		m.emission_enabled = true
-		m.emission = Color(0.043, 0.580, 0.620)
-		m.emission_energy_multiplier = 0.95
-		m.roughness = 0.08
-		m.metallic = 0.20
-		return m
-	)
-
 	var core := MeshInstance3D.new()
 	var cbm := BoxMesh.new()
 	cbm.size = dims * 0.94
@@ -2016,33 +2003,11 @@ func _build_gold_relic_visual(dims: Vector3) -> Node3D:
 	core.mesh = cbm
 	core.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	g.add_child(core)
-
-	var lid_rim := MeshInstance3D.new()
-	var lbm := BoxMesh.new()
-	lbm.size = Vector3(dims.x, dims.y * 0.16, dims.z)
-	lbm.material = gold_mat
-	lid_rim.mesh = lbm
-	lid_rim.position.y = dims.y * 0.34
-	lid_rim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-	g.add_child(lid_rim)
-
-	var base_rim := MeshInstance3D.new()
-	var bbm := BoxMesh.new()
-	bbm.size = Vector3(dims.x, dims.y * 0.14, dims.z)
-	bbm.material = gold_mat
-	base_rim.mesh = bbm
-	base_rim.position.y = -dims.y * 0.38
-	g.add_child(base_rim)
-
 	var jewel := MeshInstance3D.new()
 	jewel.name = "RelicJewel"
 	var jm := SphereMesh.new()
-	var jr := minf(dims.x, dims.y) * 0.16
-	jm.radius = jr
-	jm.height = jr * 2.0
-	jm.radial_segments = 4
-	jm.rings = 1
-	jm.material = gem_mat
+	jm.radius = minf(dims.x, dims.y) * 0.16
+	jm.height = jm.radius * 2.0
 	jewel.mesh = jm
 	jewel.position.z = dims.z * 0.49
 	g.add_child(jewel)
@@ -2060,12 +2025,14 @@ func _instantiate_glb(path: String) -> Node3D:
 	return null
 
 
-func _compute_hierarchy_aabb(node: Node3D) -> AABB:
+func _compute_hierarchy_aabb(node: Node3D, exclude_names: PackedStringArray = PackedStringArray()) -> AABB:
 	var combined := AABB()
 	var first := true
 	for child in node.find_children("*", "MeshInstance3D", true, false):
 		var mi := child as MeshInstance3D
 		if mi.mesh == null:
+			continue
+		if not exclude_names.is_empty() and exclude_names.has(mi.name):
 			continue
 		var a := mi.transform * mi.mesh.get_aabb()
 		if first:
@@ -2130,15 +2097,20 @@ func _solve_aim_with_muzzle(target: Vector3, speed: float, booster: String = "")
 
 
 func _physics_process(delta: float) -> void:
+	if state == GameplayState.PAUSED:
+		return
+
 	elapsed_level_time += delta
 	if fire_timer > 0.0:
 		fire_timer = maxf(0.0, fire_timer - delta)
 
-	# Update kinematic moving rafts, islands & bronze shields
+	# Update kinematic moving rafts, islands & bronze shields with velocity tracking
+	var inv_dt := 1.0 / maxf(delta, 0.0001)
 	for m in _moving_bodies:
 		var body: AnimatableBody3D = m["body"]
 		if not is_instance_valid(body):
 			continue
+		var prev_pos: Vector3 = m.get("prev_pos", body.position)
 		var base_pos: Vector3 = m["base_pos"]
 		var offset := sin(elapsed_level_time * float(m["speed"]) + float(m["phase"])) * float(m["amp"])
 		var next_pos := base_pos
@@ -2149,6 +2121,8 @@ func _physics_process(delta: float) -> void:
 			next_pos.y += offset
 		else:
 			next_pos.x += offset
+		m["velocity"] = (next_pos - prev_pos) * inv_dt
+		m["prev_pos"] = next_pos
 		body.position = next_pos
 
 	# Snappy cannon recoil kick recovery
@@ -2165,33 +2139,209 @@ func _physics_process(delta: float) -> void:
 		if _muzzle_flash_timer <= 0.0:
 			_muzzle_flash.visible = false
 
-	# Pulse target reticle ring gently
+	# Keep target reticle ring steady while aiming
 	if _reticle_ring != null and _reticle_ring.visible:
-		var pulse := 1.0 + sin(elapsed_level_time * 9.5) * 0.08
-		_reticle_ring.scale = Vector3.ONE * pulse
+		_reticle_ring.scale = Vector3.ONE
 		_reticle_ring.look_at(_camera.global_position, Vector3.UP)
 
-	# Micro camera punch / TNT shake decay
+	# Micro camera punch / TNT shake decay (respects reduce_motion)
+	if _is_reduce_motion():
+		_shake_amp = 0.0
 	if _shake_amp > 0.001:
 		_shake_amp = maxf(0.0, _shake_amp - delta * 1.45)
 		_camera.position = CAM_POS + Vector3(randf_range(-_shake_amp, _shake_amp), randf_range(-_shake_amp, _shake_amp), 0.0)
 		_camera.look_at(CAM_LOOK, Vector3.UP)
-	else:
+	elif _camera.position != CAM_POS:
 		_camera.position = CAM_POS
+		_camera.look_at(CAM_LOOK, Vector3.UP)
 
-	# Evaluate win/loss deterministically from authoritative TargetRegistry
-	if registry.get_outcome().is_empty():
-		if registry.can_declare_victory():
+	# Tick staggered TNT chain blasts in both SIMULATING and RESOLVING
+	_tick_pending_chain_blasts(delta)
+
+	# Evaluate lifecycle deterministically from authoritative TargetRegistry
+	_update_gameplay_lifecycle(delta)
+
+
+func _get_support_surface_velocity(piece: DestructiblePiece) -> Vector3:
+	var ppos := piece.global_position
+	var best_vel := Vector3.ZERO
+	var best_dy := 999.0
+	for m in _moving_bodies:
+		if not bool(m.get("is_surface", false)):
+			continue
+		var body: AnimatableBody3D = m["body"]
+		if not is_instance_valid(body):
+			continue
+		var bpos := body.global_position
+		var hw := float(m.get("half_w", 1.65)) + 0.35
+		var hd := float(m.get("half_d", 0.75)) + 0.35
+		if absf(ppos.x - bpos.x) > hw or absf(ppos.z - bpos.z) > hd:
+			continue
+		var top_y := bpos.y + float(m.get("top_offset_y", 0.12))
+		var dy := ppos.y - top_y
+		var m_vel := m.get("velocity", Vector3.ZERO) as Vector3
+		var near_surface := dy >= -0.25 and dy <= 0.90
+		var stacked_on_raft := dy > 0.90 and dy <= 2.60 and absf(piece.linear_velocity.y - m_vel.y) <= 0.35
+		if (near_surface or stacked_on_raft) and dy < best_dy:
+			best_dy = dy
+			best_vel = m_vel
+	return best_vel
+
+
+func _has_active_critical_vfx() -> bool:
+	return _vfx_spawner != null and _vfx_spawner.has_method("has_active_critical_vfx") and bool(_vfx_spawner.call("has_active_critical_vfx"))
+
+
+func _get_moving_piece_diagnostics() -> Array[String]:
+	var moving: Array[String] = []
+	for p in _active_pieces:
+		if p == null or not is_instance_valid(p) or p.destroyed:
+			continue
+		if p.sleeping:
+			continue
+		var surf_vel := _get_support_surface_velocity(p)
+		var rel_lin_vel := p.linear_velocity - surf_vel
+		if rel_lin_vel.length() > 0.28 or p.angular_velocity.length() > 0.42:
+			moving.append(p.piece_id if not p.piece_id.is_empty() else p.kind)
+	return moving
+
+
+func _has_moving_pieces() -> bool:
+	for p in _active_pieces:
+		if p == null or not is_instance_valid(p) or p.destroyed:
+			continue
+		if p.sleeping:
+			continue
+		var surf_vel := _get_support_surface_velocity(p)
+		var rel_lin_vel := p.linear_velocity - surf_vel
+		if rel_lin_vel.length() > 0.28 or p.angular_velocity.length() > 0.42:
+			return true
+	return false
+
+
+func _enter_resolving() -> void:
+	state = GameplayState.RESOLVING
+	is_pointer_down = false
+	_hide_trajectory()
+	_resolving_elapsed = 0.0
+	_settle_stable_elapsed = 0.0
+	_defeat_delay_timer = 0.0
+
+
+func _update_gameplay_lifecycle(delta: float) -> void:
+	if state in [GameplayState.VICTORY, GameplayState.DEFEAT, GameplayState.PAUSED]:
+		return
+
+	var remaining := registry.get_remaining_count()
+
+	# Entry into RESOLVING (CRITICAL: never jump straight to VICTORY or DEFEAT!)
+	if state != GameplayState.RESOLVING:
+		if remaining == 0 and registry.get_total_count() > 0 and state in [GameplayState.READY, GameplayState.AIMING, GameplayState.FIRING, GameplayState.SIMULATING]:
+			_enter_resolving()
+		elif balls_left <= 0 and active_projectiles <= 0 and _armed_booster.is_empty() and remaining > 0 and state in [GameplayState.READY, GameplayState.SIMULATING]:
+			_enter_resolving()
+		elif (
+			state == GameplayState.SIMULATING
+			and active_projectiles <= 0
+			and _pending_chain_blasts.is_empty()
+			and not registry.has_pending_events()
+			and not _has_active_critical_vfx()
+			and not _has_moving_pieces()
+			and not is_pointer_down
+		):
+			state = GameplayState.READY
+		return
+
+	# Inside RESOLVING: wait for balls, pending chains, critical VFX, and moving pieces
+	_resolving_elapsed += delta
+	var crit_vfx := _has_active_critical_vfx()
+	var moving := _get_moving_piece_diagnostics()
+	var blocked := (
+		active_projectiles > 0
+		or not _pending_chain_blasts.is_empty()
+		or registry.has_pending_events()
+		or crit_vfx
+		or not moving.is_empty()
+	)
+
+	if not blocked:
+		_settle_stable_elapsed += delta
+		if _settle_stable_elapsed >= SETTLE_STABLE_SEC:
+			_finalize_resolving()
+		return
+
+	_settle_stable_elapsed = 0.0
+
+	# Deadlock-recovery timeout
+	if _resolving_elapsed >= RESOLVING_TIMEOUT_SEC:
+		push_warning(
+			"[EGYSMASH][RESOLVING_TIMEOUT] lv=%d active_balls=%d chains=%d crit_vfx=%s moving=%s"
+			% [current_level_id, active_projectiles, _pending_chain_blasts.size(), str(crit_vfx), str(moving)]
+		)
+		while not _pending_chain_blasts.is_empty():
+			var entry: Dictionary = _pending_chain_blasts.pop_front()
+			var p := entry.get("piece") as DestructiblePiece
+			if p != null and is_instance_valid(p) and not p.destroyed:
+				p.destroy_piece("timeout_drain")
+			registry.end_pending_event()
+		if registry.has_pending_events():
+			registry.clear_pending_events()
+		var auth_remaining := registry.get_remaining_count()
+		if auth_remaining == 0 and registry.get_total_count() > 0:
 			_trigger_victory()
-		elif balls_left <= 0 and active_projectiles <= 0 and not registry.has_pending_events():
-			_defeat_delay_timer += delta
-			if _defeat_delay_timer >= 1.15 and registry.claim_defeat(balls_left, active_projectiles):
+		elif balls_left <= 0:
+			force_expire_all_projectiles()
+			if registry.claim_defeat(balls_left, 0):
+				state = GameplayState.DEFEAT
 				_trigger_defeat()
 		else:
-			_defeat_delay_timer = 0.0
+			state = GameplayState.READY
+
+
+func _finalize_resolving() -> void:
+	var remaining := registry.get_remaining_count()
+	if remaining == 0 and registry.get_total_count() > 0:
+		_trigger_victory()
+	elif balls_left <= 0:
+		if registry.claim_defeat(balls_left, 0):
+			state = GameplayState.DEFEAT
+			_trigger_defeat()
+	else:
+		state = GameplayState.READY
+
+
+func _tick_pending_chain_blasts(delta: float) -> void:
+	if _pending_chain_blasts.is_empty():
+		return
+	var ready_entries: Array[Dictionary] = []
+	var remaining_entries: Array[Dictionary] = []
+	for entry in _pending_chain_blasts:
+		var d := float(entry["delay"]) - delta
+		entry["delay"] = d
+		if d <= 0.0:
+			ready_entries.append(entry)
+		else:
+			remaining_entries.append(entry)
+	_pending_chain_blasts = remaining_entries
+
+	for entry in ready_entries:
+		var piece := entry.get("piece") as DestructiblePiece
+		var origin: Vector3 = entry["origin"]
+		var radius: float = float(entry["radius"])
+		var impulse: float = float(entry["impulse"])
+		var dmg: int = int(entry["dmg"])
+		var sfx: bool = bool(entry["sfx"])
+		var gen: int = int(entry["generation"])
+		if piece != null and is_instance_valid(piece) and not piece.destroyed:
+			origin = piece.global_position
+			piece.destroy_piece("chain_blast")
+		_trigger_radial_blast(origin, radius, impulse, dmg, sfx, gen)
+		registry.end_pending_event()
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if state in [GameplayState.RESOLVING, GameplayState.VICTORY, GameplayState.DEFEAT, GameplayState.PAUSED]:
+		return
 	if not registry.get_outcome().is_empty():
 		return
 	if _settings_drawer != null and _settings_drawer.visible:
@@ -2199,12 +2349,18 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		var mb := event as InputEventMouseButton
 		if mb.pressed:
-			is_pointer_down = true
-			_update_aim_from_screen(mb.position)
+			if state in [GameplayState.READY, GameplayState.SIMULATING, GameplayState.AIMING]:
+				if registry.get_remaining_count() > 0 and (balls_left > 0 or not _armed_booster.is_empty()):
+					if state == GameplayState.READY:
+						state = GameplayState.AIMING
+					is_pointer_down = true
+					_update_aim_from_screen(mb.position)
 		else:
 			if is_pointer_down:
 				_update_aim_from_screen(mb.position)
-				fire_at(aim_world_target)
+				var fired := fire_at(aim_world_target)
+				if fired == null and state == GameplayState.AIMING:
+					state = GameplayState.READY
 			is_pointer_down = false
 			_hide_trajectory()
 	elif event is InputEventMouseMotion:
@@ -2265,17 +2421,24 @@ func _update_trajectory_preview(muzzle: Vector3, vel: Vector3, g: float = GRAVIT
 func _hide_trajectory() -> void:
 	for dot in _traj_dots:
 		dot.visible = false
-	_reticle_ring.visible = false
+	if _reticle_ring != null:
+		_reticle_ring.visible = false
 
 
 func fire_at(target_world: Vector3, override_speed: float = -1.0) -> ProjectileBall:
+	if state in [GameplayState.RESOLVING, GameplayState.VICTORY, GameplayState.DEFEAT, GameplayState.PAUSED]:
+		return null
 	if not registry.get_outcome().is_empty():
+		return null
+	if registry.get_remaining_count() <= 0 and registry.get_total_count() > 0:
 		return null
 	if fire_timer > 0.0:
 		return null
 	var booster := _armed_booster
 	if booster.is_empty() and balls_left <= 0:
 		return null
+
+	state = GameplayState.FIRING
 
 	var gs := _gs()
 	if not booster.is_empty():
@@ -2294,7 +2457,8 @@ func fire_at(target_world: Vector3, override_speed: float = -1.0) -> ProjectileB
 
 	# Snappy recoil + muzzle flash burst + micro camera punch
 	_recoil_offset = 0.48 if not booster.is_empty() else 0.34
-	_shake_amp = maxf(_shake_amp, 0.09 if not booster.is_empty() else 0.042)
+	if not _is_reduce_motion():
+		_shake_amp = maxf(_shake_amp, 0.09 if not booster.is_empty() else 0.042)
 	if _muzzle_flash != null:
 		_muzzle_flash.global_position = muzzle
 		_muzzle_flash.scale = Vector3.ONE * (0.95 if not booster.is_empty() else 0.65)
@@ -2302,6 +2466,7 @@ func fire_at(target_world: Vector3, override_speed: float = -1.0) -> ProjectileB
 		_muzzle_flash.visible = true
 		_muzzle_flash_timer = 0.095
 	_play_sfx("cannon_fire")
+	_play_sfx("ball_whoosh")
 
 	var ball_prof: Dictionary = gs.call("get_ball_physics_profile") as Dictionary if gs != null and gs.has_method("get_ball_physics_profile") else {}
 	var b_rad: float = float(ball_prof.get("radius", BASE_BALL_RADIUS))
@@ -2320,6 +2485,7 @@ func fire_at(target_world: Vector3, override_speed: float = -1.0) -> ProjectileB
 	else:
 		first_ball = _spawn_projectile(muzzle, vel, b_rad, b_mass, b_dmg, b_col, b_id, booster)
 
+	state = GameplayState.SIMULATING
 	_refresh_boosters()
 	_refresh_trajectory_tint()
 	_refresh_hud()
@@ -2353,40 +2519,82 @@ func _on_projectile_expired(_ball: ProjectileBall) -> void:
 
 func _on_projectile_special_impact(_ball: ProjectileBall, pos: Vector3, special_type: String) -> void:
 	if special_type == "bomb":
-		_trigger_radial_blast(pos, 2.35, 13.5, 2, true)
+		_trigger_radial_blast(pos, 2.35, 13.5, 2, true, 0)
 	elif special_type == "rocket":
-		_trigger_radial_blast(pos, 1.45, 9.0, 1, false)
+		_trigger_radial_blast(pos, 1.45, 9.0, 1, false, 0)
 	elif special_type == "rocket_wall":
-		_trigger_radial_blast(pos, 1.25, 7.5, 1, false)
+		_trigger_radial_blast(pos, 1.25, 7.5, 1, false, 0)
 
 
-func _on_piece_destroyed(piece: DestructiblePiece, _reason: String) -> void:
+func _on_piece_impacted(piece: DestructiblePiece, _intensity: float) -> void:
+	if piece == null or not is_instance_valid(piece):
+		return
+	if piece.kind in ["can", "coneCan", "goldTarget"]:
+		if _vfx_spawner != null and _vfx_spawner.has_method("spawn_metal_sparks"):
+			_vfx_spawner.call("spawn_metal_sparks", piece.global_position)
+		_play_sfx("metal_clang")
+	elif piece.kind == "waveBlock":
+		_play_sfx("stone_hit")
+	elif piece.is_glass_kind():
+		_play_sfx("glass_shatter")
+	else:
+		_play_sfx("wood_hit")
+
+
+func _on_piece_destroyed(piece: DestructiblePiece, reason: String) -> void:
 	_active_pieces.erase(piece)
 	var tint: Color = COLOR_MAP.get(piece.color_name, COLOR_MAP["blue"])
-	if _vfx_spawner != null and _vfx_spawner.has_method("spawn_shatter"):
-		_vfx_spawner.call("spawn_shatter", piece.global_position, tint, piece.is_glass_kind())
+	if _vfx_spawner != null and piece.kind != "tntBarrel":
+		if piece.kind == "waveBlock" and _vfx_spawner.has_method("spawn_stone_crumble"):
+			_vfx_spawner.call("spawn_stone_crumble", piece.global_position, tint)
+		elif piece.kind in ["can", "coneCan", "goldTarget"] and _vfx_spawner.has_method("spawn_metal_debris"):
+			var metal_tint: Color = Color(0.94, 0.74, 0.24) if piece.kind == "goldTarget" else tint
+			_vfx_spawner.call("spawn_metal_debris", piece.global_position, metal_tint)
+		elif _vfx_spawner.has_method("spawn_shatter"):
+			_vfx_spawner.call("spawn_shatter", piece.global_position, tint, piece.is_glass_kind())
 	if piece.kind != "tntBarrel":
-		_play_sfx("glass_shatter" if piece.is_glass_kind() else "wood_hit")
+		if reason in ["fall_off", "knockdown"]:
+			_play_sfx("object_fall")
+		elif piece.is_glass_kind():
+			_play_sfx("glass_shatter")
+		elif piece.kind == "waveBlock":
+			_play_sfx("stone_hit")
+		elif piece.kind in ["can", "coneCan", "goldTarget"]:
+			_play_sfx("metal_clang")
+		else:
+			_play_sfx("wood_hit")
 	if piece.is_target:
 		if registry.mark_destroyed(piece.piece_id):
 			var gs := _gs()
 			if gs != null and gs.has_method("add_smashed_targets"):
-				gs.call("add_smashed_targets", 1)
+				gs.call("add_smashed_targets", 1, true)
 		_refresh_hud()
 
 
 func _on_tnt_detonated(_source: DestructiblePiece, origin: Vector3, radius: float) -> void:
-	_trigger_radial_blast(origin, radius, 11.5, 1, true)
+	_trigger_radial_blast(origin, radius, 11.5, 1, true, 0)
 
 
-func _trigger_radial_blast(origin: Vector3, radius: float, impulse_strength: float, dmg: int, play_blast_sfx: bool) -> void:
+func _trigger_radial_blast(
+	origin: Vector3,
+	radius: float,
+	impulse_strength: float,
+	dmg: int,
+	play_blast_sfx: bool,
+	generation: int = 0
+) -> void:
 	registry.begin_pending_event()
-	_shake_amp = maxf(_shake_amp, 0.24 if play_blast_sfx else 0.14)
+	if not _is_reduce_motion():
+		_shake_amp = maxf(_shake_amp, 0.24 if play_blast_sfx else 0.14)
 	if play_blast_sfx:
 		_play_sfx("tnt_blast")
 	if _vfx_spawner != null and _vfx_spawner.has_method("spawn_tnt_explosion"):
 		_vfx_spawner.call("spawn_tnt_explosion", origin, radius)
-	var space := get_world_3d().direct_space_state
+	var w3d := get_world_3d()
+	if w3d == null:
+		registry.end_pending_event()
+		return
+	var space := w3d.direct_space_state
 	var snapshot := _active_pieces.duplicate()
 
 	for other_var in snapshot:
@@ -2405,7 +2613,30 @@ func _trigger_radial_blast(origin: Vector3, radius: float, impulse_strength: flo
 			continue
 
 		var falloff := clampf(1.0 - (dist / radius), 0.15, 1.0)
-		other.apply_central_impulse(diff.normalized() * (impulse_strength * falloff) + Vector3(0.0, 4.4 * falloff, 0.0))
+		var mass_scale := clampf(sqrt(maxf(0.35, other.mass)), 0.65, 1.85)
+		other.apply_central_impulse(diff.normalized() * (impulse_strength * mass_scale * falloff) + Vector3(0.0, 4.2 * mass_scale * falloff, 0.0))
+		other.apply_torque_impulse(Vector3(randf_range(-1.0, 1.0), randf_range(-0.5, 0.5), randf_range(-1.0, 1.0)) * (1.8 * falloff))
+
+		if other.kind == "tntBarrel":
+			if dist <= radius * 0.85 and not other.fuse_ignited:
+				if generation < MAX_CHAIN_GENERATION:
+					other.fuse_ignited = true
+					registry.begin_pending_event()
+					_pending_chain_blasts.append({
+						"piece": other,
+						"origin": other.global_position,
+						"radius": other.blast_radius,
+						"impulse": 11.5,
+						"dmg": 1,
+						"sfx": true,
+						"delay": CHAIN_BLAST_DELAY_SEC,
+						"generation": generation + 1,
+					})
+				else:
+					other.fuse_ignited = true
+					other.destroy_piece("chain_cap")
+			continue
+
 		if dist <= radius * 0.80:
 			other.apply_damage(dmg, "blast")
 
@@ -2415,6 +2646,7 @@ func _trigger_radial_blast(origin: Vector3, radius: float, impulse_strength: flo
 func _trigger_victory() -> void:
 	if not registry.claim_victory():
 		return
+	state = GameplayState.VICTORY
 	_play_sfx("victory_fanfare")
 	if _vfx_spawner != null and _vfx_spawner.has_method("spawn_victory_confetti"):
 		_vfx_spawner.call("spawn_victory_confetti", Vector3(0.0, 2.2, 0.0))
@@ -2437,11 +2669,16 @@ func _trigger_victory() -> void:
 		_tr_text("gems_reward") % int(reward.get("gems_awarded", 0)),
 	]
 	_btn_overlay_action.text = _tr_text("next_level")
+	if _btn_overlay_retry != null:
+		_btn_overlay_retry.visible = true
+	if _btn_overlay_home != null:
+		_btn_overlay_home.visible = true
 	_overlay_panel.visible = true
 	_refresh_hud()
 
 
 func _trigger_defeat() -> void:
+	state = GameplayState.DEFEAT
 	_play_sfx("defeat_tone")
 	var gs := _gs()
 	if gs != null and gs.has_method("consume_heart"):
@@ -2452,6 +2689,10 @@ func _trigger_defeat() -> void:
 	_lbl_overlay_title.text = _tr_text("out_of_balls")
 	_lbl_overlay_sub.text = _tr_text("targets") % registry.get_remaining_count()
 	_btn_overlay_action.text = _tr_text("retry")
+	if _btn_overlay_retry != null:
+		_btn_overlay_retry.visible = false
+	if _btn_overlay_home != null:
+		_btn_overlay_home.visible = true
 	_overlay_panel.visible = true
 	_refresh_hud()
 
@@ -2465,6 +2706,8 @@ func _on_overlay_action_pressed() -> void:
 
 
 func _on_language_changed(_lang: String) -> void:
+	if _hud_root != null:
+		_hud_root.theme = UiTheme.build_app_theme(_is_rtl())
 	_refresh_hud()
 
 
@@ -2475,20 +2718,45 @@ func _refresh_hud() -> void:
 	var is_ar := _is_rtl()
 	_lbl_level.text = _tr_text("level") % current_level_id
 	_lbl_targets.text = _tr_text("targets") % registry.get_remaining_count()
-	_lbl_gold.text = str(int(gs.get("gold")) if gs != null else 2500)
+	_lbl_gold.text = "%s: %s" % [("ذهب" if is_ar else "Gold"), UiTheme.format_int(int(gs.get("gold")) if gs != null else 2500)]
 	_lbl_balls_title.text = "الكرات" if is_ar else "BALLS"
+	UiTheme.apply_text_style(_lbl_balls_title, "caption", is_ar, Color.WHITE)
+	_lbl_balls_title.add_theme_font_size_override("font_size", 20)
 	_lbl_balls.text = str(balls_left)
 	_lbl_hint.text = _tr_text("aim_hint")
-	_lbl_hint.visible = (shots_fired == 0 and registry.get_outcome().is_empty())
-	_btn_lang.text = _tr_text("lang_btn")
+	UiTheme.apply_text_style(_lbl_hint, "subheading", is_ar, Color(1.0, 0.99, 0.94))
+	_lbl_hint.visible = (shots_fired == 0 and state in [GameplayState.READY, GameplayState.AIMING] and registry.get_outcome().is_empty())
+	if _lbl_pause_title != null:
+		_lbl_pause_title.text = _tr_text("pause")
+		UiTheme.apply_text_style(_lbl_pause_title, "display", is_ar, UiTheme.TEXT_GOLD)
+	if _btn_lang != null:
+		_btn_lang.text = _tr_text("lang_btn")
 	if _btn_restart != null:
-		_btn_restart.text = _tr_text("retry")
-	if _btn_prev_level != null:
-		_btn_prev_level.text = "الدور السابق" if is_ar else "Previous Level"
-	if _btn_next_level != null:
-		_btn_next_level.text = _tr_text("next_level")
+		_btn_restart.text = _tr_text("restart")
 	if _btn_close_drawer != null:
-		_btn_close_drawer.text = _tr_text("close")
-	if _overlay_panel != null and _overlay_panel.visible and registry.get_outcome() == "won":
-		_victory_banner.visible = is_ar and _victory_banner.texture != null
-		_lbl_overlay_title.visible = not _victory_banner.visible
+		_btn_close_drawer.text = _tr_text("resume")
+	if _btn_pause_sound != null:
+		var muted := bool(gs.get("muted")) if gs != null else false
+		_btn_pause_sound.text = _tr_text("sound_off" if muted else "sound_on")
+	if _btn_pause_quality != null:
+		var q_key := "quality_" + _get_quality_profile()
+		_btn_pause_quality.text = "%s: %s" % [_tr_text("quality_label"), _tr_text(q_key)]
+	if _btn_pause_home != null:
+		_btn_pause_home.text = _tr_text("home")
+	if _btn_prev_level != null:
+		_btn_prev_level.text = "السابق" if is_ar else "Prev"
+	if _btn_next_level != null:
+		_btn_next_level.text = "التالي" if is_ar else "Next"
+	if _btn_overlay_retry != null:
+		_btn_overlay_retry.text = _tr_text("retry")
+	if _btn_overlay_home != null:
+		_btn_overlay_home.text = _tr_text("home")
+	if _overlay_panel != null and _overlay_panel.visible:
+		if registry.get_outcome() == "won":
+			_victory_banner.visible = is_ar and _victory_banner.texture != null
+			_lbl_overlay_title.visible = not _victory_banner.visible
+			_lbl_overlay_title.text = _tr_text("well_done")
+			_btn_overlay_action.text = _tr_text("next_level")
+		else:
+			_lbl_overlay_title.text = _tr_text("out_of_balls")
+			_btn_overlay_action.text = _tr_text("retry")

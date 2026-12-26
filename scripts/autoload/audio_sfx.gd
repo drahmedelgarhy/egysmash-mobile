@@ -6,7 +6,22 @@ extends Node
 const SAMPLE_RATE: int = 22050
 const POOL_SIZE: int = 8
 
+const SFX_COOLDOWN_MS := {
+	"glass_shatter": 65,
+	"wood_hit": 55,
+	"stone_hit": 60,
+	"metal_clang": 70,
+	"tnt_blast": 95,
+	"object_fall": 80,
+	"ball_whoosh": 70,
+	"coin_ding": 50,
+	"ui_click": 35,
+}
+
+var _generators: Dictionary = {}
 var _streams: Dictionary = {}
+var _warm_queue: Array[String] = []
+var _last_play_ms: Dictionary = {}
 var _pool: Array[AudioStreamPlayer] = []
 var _next_player_idx: int = 0
 var _initialized: bool = false
@@ -17,13 +32,28 @@ func _ready() -> void:
 	_ensure_initialized()
 
 
+func _process(_delta: float) -> void:
+	while not _warm_queue.is_empty():
+		var next_name: String = _warm_queue.pop_front()
+		if not _streams.has(next_name):
+			_synthesize_clip(next_name)
+			break
+	if _warm_queue.is_empty():
+		set_process(false)
+
+
 func _exit_tree() -> void:
+	set_process(false)
 	for player: AudioStreamPlayer in _pool:
 		if is_instance_valid(player):
 			player.stop()
 			player.stream = null
 	_pool.clear()
 	_streams.clear()
+	_generators.clear()
+	_warm_queue.clear()
+	_last_play_ms.clear()
+	_initialized = false
 
 
 func _ensure_initialized() -> void:
@@ -31,8 +61,16 @@ func _ensure_initialized() -> void:
 		return
 	_initialized = true
 	_rng.seed = 0xE675A541
-	_synthesize_all()
+	_register_generators()
 	_build_pool()
+	# Synthesize only ui_click immediately to keep _ready() < 2ms.
+	_synthesize_clip("ui_click")
+	_warm_queue.clear()
+	for key: Variant in _generators.keys():
+		var clip_name: String = str(key)
+		if clip_name != "ui_click":
+			_warm_queue.append(clip_name)
+	set_process(not _warm_queue.is_empty())
 
 
 func _build_pool() -> void:
@@ -43,10 +81,51 @@ func _build_pool() -> void:
 		_pool.append(player)
 
 
+func _register_generators() -> void:
+	_generators = {
+		"cannon_fire": Callable(self, "_synth_cannon_fire"),
+		"glass_shatter": Callable(self, "_synth_glass_shatter"),
+		"wood_hit": Callable(self, "_synth_wood_hit"),
+		"stone_hit": Callable(self, "_synth_stone_hit"),
+		"metal_clang": Callable(self, "_synth_metal_clang"),
+		"tnt_blast": Callable(self, "_synth_tnt_blast"),
+		"object_fall": Callable(self, "_synth_object_fall"),
+		"ball_whoosh": Callable(self, "_synth_ball_whoosh"),
+		"coin_ding": Callable(self, "_synth_coin_ding"),
+		"ui_click": Callable(self, "_synth_ui_click"),
+		"victory_fanfare": Callable(self, "_synth_victory_fanfare"),
+		"defeat_tone": Callable(self, "_synth_defeat_tone"),
+	}
+
+
+func _synthesize_clip(sfx_name: String) -> AudioStreamWAV:
+	if _streams.has(sfx_name):
+		return _streams[sfx_name] as AudioStreamWAV
+	if not _generators.has(sfx_name):
+		return null
+	var gen: Callable = _generators[sfx_name] as Callable
+	if not gen.is_valid():
+		return null
+	var wav: AudioStreamWAV = gen.call() as AudioStreamWAV
+	if wav != null:
+		_streams[sfx_name] = wav
+	return wav
+
+
+func warm_all() -> void:
+	_ensure_initialized()
+	for key: Variant in _generators.keys():
+		var clip_name: String = str(key)
+		if not _streams.has(clip_name):
+			_synthesize_clip(clip_name)
+	_warm_queue.clear()
+	set_process(false)
+
+
 func get_registered_sounds() -> PackedStringArray:
 	_ensure_initialized()
 	var names := PackedStringArray()
-	for key: Variant in _streams.keys():
+	for key: Variant in _generators.keys():
 		names.append(str(key))
 	return names
 
@@ -56,6 +135,8 @@ func get_stream(sfx_name: String) -> AudioStreamWAV:
 	var raw: Variant = _streams.get(sfx_name, null)
 	if raw is AudioStreamWAV:
 		return raw as AudioStreamWAV
+	if _generators.has(sfx_name):
+		return _synthesize_clip(sfx_name)
 	return null
 
 
@@ -80,12 +161,20 @@ func play(sfx_name: String, pitch_jitter: float = 0.08, volume_db: float = -4.0)
 	if _is_muted():
 		return
 	var resolved_name: String = str(SFX_ALIASES.get(sfx_name, sfx_name))
+	if not _generators.has(resolved_name):
+		return
+	var cooldown_ms: int = int(SFX_COOLDOWN_MS.get(resolved_name, 0))
+	var now_ms: int = Time.get_ticks_msec()
+	if cooldown_ms > 0 and _last_play_ms.has(resolved_name):
+		if now_ms - int(_last_play_ms[resolved_name]) < cooldown_ms:
+			return
 	var stream: AudioStreamWAV = get_stream(resolved_name)
 	if stream == null or _pool.is_empty():
 		return
 	var player: AudioStreamPlayer = _acquire_player()
 	if player == null:
 		return
+	_last_play_ms[resolved_name] = now_ms
 	player.stream = stream
 	if pitch_jitter > 0.0:
 		player.pitch_scale = maxf(0.5, 1.0 + _rng.randf_range(-pitch_jitter, pitch_jitter))
@@ -116,18 +205,6 @@ func _is_muted() -> bool:
 		if typeof(muted_val) == TYPE_BOOL and bool(muted_val):
 			return true
 	return false
-
-
-func _synthesize_all() -> void:
-	_streams["cannon_fire"] = _synth_cannon_fire()
-	_streams["glass_shatter"] = _synth_glass_shatter()
-	_streams["wood_hit"] = _synth_wood_hit()
-	_streams["metal_clang"] = _synth_metal_clang()
-	_streams["tnt_blast"] = _synth_tnt_blast()
-	_streams["coin_ding"] = _synth_coin_ding()
-	_streams["ui_click"] = _synth_ui_click()
-	_streams["victory_fanfare"] = _synth_victory_fanfare()
-	_streams["defeat_tone"] = _synth_defeat_tone()
 
 
 func _samples_to_wav(samples: PackedFloat32Array, target_peak: float = 0.88) -> AudioStreamWAV:
@@ -379,3 +456,83 @@ func _synth_defeat_tone() -> AudioStreamWAV:
 			env *= 0.88 + 0.12 * sin(PI * (t - 0.145) / 0.040)
 		samples[i] = (sin(phase) + 0.14 * sin(phase * 2.0) * exp(-t * 6.0)) * env
 	return _samples_to_wav(samples, 0.80)
+
+
+func _synth_stone_hit() -> AudioStreamWAV:
+	# 165ms heavy resonant low thud + crisp gravel crackle
+	var count: int = int(round(float(SAMPLE_RATE) * 0.165))
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	var phase: float = 0.0
+	var lp_body: float = 0.0
+	var prev_white: float = 0.0
+	for i: int in range(count):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var base_f: float = 78.0 + 92.0 * exp(-t * 42.0)
+		phase += TAU * base_f / float(SAMPLE_RATE)
+		var thud: float = (sin(phase) + 0.30 * sin(phase * 2.15) * exp(-t * 40.0)) * exp(-t * 25.0)
+		var slab: float = sin(TAU * 285.0 * t) * exp(-t * 48.0) * 0.28
+
+		var white: float = _rng.randf_range(-1.0, 1.0)
+		lp_body += (white - lp_body) * 0.22
+		var hp_grit: float = (white - prev_white) * 0.55
+		prev_white = white
+
+		var impact_crackle: float = (lp_body * 0.58 + hp_grit * 0.42) * exp(-t * 72.0)
+		var pebble1: float = hp_grit * exp(-maxf(0.0, t - 0.032) * 110.0) * (0.34 if t >= 0.032 else 0.0)
+		var pebble2: float = hp_grit * exp(-maxf(0.0, t - 0.068) * 125.0) * (0.24 if t >= 0.068 else 0.0)
+		samples[i] = tanh((thud + slab + impact_crackle + pebble1 + pebble2) * 1.45)
+	return _samples_to_wav(samples, 0.88)
+
+
+func _synth_object_fall() -> AudioStreamWAV:
+	# 260ms subtle descending air-drop / splash whoosh
+	var count: int = int(round(float(SAMPLE_RATE) * 0.260))
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	var phase: float = 0.0
+	var lp_noise: float = 0.0
+	var prev_lp: float = 0.0
+	for i: int in range(count):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var norm_t: float = t / 0.260
+		var whistle_f: float = lerpf(420.0, 130.0, norm_t * norm_t)
+		phase += TAU * whistle_f / float(SAMPLE_RATE)
+		var drop_env: float = sin(PI * minf(1.0, norm_t * 1.05)) * exp(-t * 5.2)
+		var whistle: float = sin(phase) * drop_env * 0.30
+
+		var white: float = _rng.randf_range(-1.0, 1.0)
+		var cutoff: float = 0.42 * (1.0 - 0.72 * norm_t)
+		lp_noise += (white - lp_noise) * cutoff
+		var air_band: float = lp_noise - prev_lp * 0.45
+		prev_lp = lp_noise
+		var whoosh: float = air_band * minf(1.0, t / 0.015) * exp(-t * 8.5) * 0.85
+
+		var splash_t: float = t - 0.145
+		var splash: float = 0.0
+		if splash_t >= 0.0:
+			splash = lp_noise * minf(1.0, splash_t / 0.006) * exp(-splash_t * 24.0) * 0.58
+		samples[i] = tanh((whistle + whoosh + splash) * 1.25)
+	return _samples_to_wav(samples, 0.82)
+
+
+func _synth_ball_whoosh() -> AudioStreamWAV:
+	# 210ms soft airy cannonball launch tail
+	var count: int = int(round(float(SAMPLE_RATE) * 0.210))
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	var lp1: float = 0.0
+	var lp2: float = 0.0
+	for i: int in range(count):
+		var t: float = float(i) / float(SAMPLE_RATE)
+		var norm_t: float = t / 0.210
+		var white: float = _rng.randf_range(-1.0, 1.0)
+		var cutoff: float = 0.09 + 0.34 * sin(PI * minf(1.0, norm_t))
+		lp1 += (white - lp1) * cutoff
+		lp2 += (lp1 - lp2) * (cutoff * 0.55)
+		var airy: float = lp1 - lp2 * 0.72
+		var env: float = minf(1.0, t / 0.018) * pow(maxf(0.0, 1.0 - norm_t), 1.45)
+		var core_hum: float = sin(TAU * (190.0 - 95.0 * norm_t) * t) * exp(-t * 16.0) * 0.14
+		samples[i] = tanh((airy * env * 1.25) + core_hum)
+	return _samples_to_wav(samples, 0.80)
+

@@ -10,6 +10,8 @@ signal request_navigate(screen_name: String)
 
 const SchemaScript := preload("res://scripts/kingdom/kingdom_schema.gd")
 const CameraScript := preload("res://scripts/kingdom/kingdom_camera.gd")
+const UiTheme := preload("res://scripts/ui/ui_theme.gd")
+const MaterialLib := preload("res://scripts/rendering/material_library.gd")
 
 const GLB_MAP := {
 	"royal_palace": "res://assets/kingdom/king_royal_palace.glb",
@@ -62,13 +64,13 @@ var build_preview_reason: String = "ok"
 var moving_building_id: String = ""
 
 # Camera state
-var cam_yaw: float = PI + 0.08
-var cam_pitch: float = 0.43
-var cam_dist: float = 15.2
+var cam_yaw: float = CameraScript.EXPLORE_DEFAULT_YAW
+var cam_pitch: float = CameraScript.EXPLORE_DEFAULT_PITCH
+var cam_dist: float = CameraScript.EXPLORE_DEFAULT_DIST
 var cam_focus: Vector3 = Vector3(0.0, 1.35, 4.35)
-var target_cam_yaw: float = PI + 0.08
-var target_cam_pitch: float = 0.43
-var target_cam_dist: float = 15.2
+var target_cam_yaw: float = CameraScript.EXPLORE_DEFAULT_YAW
+var target_cam_pitch: float = CameraScript.EXPLORE_DEFAULT_PITCH
+var target_cam_dist: float = CameraScript.EXPLORE_DEFAULT_DIST
 var target_cam_focus: Vector3 = Vector3(0.0, 1.35, 4.35)
 
 # Touch / mouse gesture state
@@ -106,6 +108,13 @@ var _soft_shadow_tex: Texture2D
 # Environment animated refs
 var _water_mat_nile: StandardMaterial3D
 var _water_mat_fountain: StandardMaterial3D
+var _water_caustics_nile: ShaderMaterial
+var _water_caustics_fountain: ShaderMaterial
+var _nile_water_mesh: MeshInstance3D
+var _fountain_water_mesh: MeshInstance3D
+var _fountain_glb_water_surfaces: Array[Dictionary] = [] # { mesh, surface }
+var _sandstone_road_mat: StandardMaterial3D
+var _ground_pbr_mats: Array[Dictionary] = [] # { mat, normal_tex, normal_scale, roughness_tex, roughness_scalar, ao_tex, ao_light_affect }
 var _fountain_jet: MeshInstance3D
 var _fountain_crystals: Array[Dictionary] = [] # { node, base_y, phase, is_center, mat, base_emit }
 var _fountain_ripples: Array[Dictionary] = [] # { node, mat, phase }
@@ -184,10 +193,14 @@ var _build_card_buttons: Dictionary = {} # type_id -> Button
 
 
 func _gs() -> Node:
+	if not is_inside_tree():
+		return null
 	return get_node_or_null("/root/GameState")
 
 
 func _loc() -> Node:
+	if not is_inside_tree():
+		return null
 	return get_node_or_null("/root/Localization")
 
 
@@ -198,10 +211,129 @@ func _tr_text(key: String) -> String:
 	return key
 
 
+func _is_ar() -> bool:
+	var loc: Node = _loc()
+	if loc != null and loc.has_method("is_rtl"):
+		return bool(loc.call("is_rtl"))
+	var gs: Node = _gs()
+	if gs != null:
+		return str(gs.get("language")) != "en"
+	return true
+
+
+func _get_hud_font(weight: int = 700, is_numeric: bool = false) -> Font:
+	var f: Font = UiTheme.get_numeric_font(weight) if is_numeric else UiTheme.get_font("ar" if _is_ar() else "en", weight)
+	if f != null:
+		return f
+	return _cairo_font
+
+
+func _get_quality_profile() -> String:
+	var gs: Node = _gs()
+	if gs != null and gs.has_method("get_quality_profile"):
+		var prof: String = str(gs.call("get_quality_profile")).strip_edges().to_lower()
+		if prof in ["performance", "balanced", "quality"]:
+			return prof
+	return "balanced"
+
+
+func _apply_quality_profile() -> void:
+	if not is_inside_tree():
+		return
+	var profile: String = _get_quality_profile()
+	MaterialLib.apply_quality_profile(profile)
+	var is_perf: bool = (profile == "performance")
+	var is_qual: bool = (profile == "quality")
+	var is_compat: bool = OS.has_feature("web") or RenderingServer.get_current_rendering_method() == "gl_compatibility"
+
+	if _sun != null:
+		_sun.directional_shadow_max_distance = 58.0
+		_sun.shadow_bias = 0.03
+		_sun.shadow_normal_bias = 1.2
+		_sun.directional_shadow_fade_start = 0.82
+		if is_perf:
+			_sun.shadow_enabled = false
+		elif is_qual:
+			_sun.shadow_enabled = true
+			_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if is_compat else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+			_sun.shadow_blur = 1.8
+		else:
+			_sun.shadow_enabled = true
+			_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+			_sun.shadow_blur = 1.5
+
+	if _world_env != null and _world_env.environment != null:
+		var env: Environment = _world_env.environment
+		if is_perf:
+			env.fog_enabled = false
+			env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
+		else:
+			env.fog_enabled = true
+			env.fog_density = 0.0014
+			env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED if is_compat else Environment.REFLECTION_SOURCE_SKY
+
+	var use_caustics: bool = not is_perf
+	var nile_mat: Material = _water_caustics_nile if (use_caustics and _water_caustics_nile != null and _water_caustics_nile.shader != null) else _water_mat_nile
+	var fountain_mat: Material = _water_caustics_fountain if (use_caustics and _water_caustics_fountain != null and _water_caustics_fountain.shader != null) else _water_mat_fountain
+	if _nile_water_mesh != null and is_instance_valid(_nile_water_mesh) and nile_mat != null:
+		_nile_water_mesh.material_override = nile_mat
+	if _fountain_water_mesh != null and is_instance_valid(_fountain_water_mesh) and fountain_mat != null:
+		_fountain_water_mesh.material_override = fountain_mat
+	for w_entry: Dictionary in _fountain_glb_water_surfaces:
+		var w_mi: Variant = w_entry.get("mesh", null)
+		var w_surf: int = int(w_entry.get("surface", 0))
+		if w_mi is MeshInstance3D and is_instance_valid(w_mi) and fountain_mat != null:
+			(w_mi as MeshInstance3D).set_surface_override_material(w_surf, fountain_mat)
+
+	_apply_ground_pbr_profile(profile)
+
+	for s_entry: Dictionary in _fountain_sparkles:
+		var sp: Variant = s_entry.get("node", null)
+		if sp is Node3D and is_instance_valid(sp):
+			(sp as Node3D).visible = not is_perf
+
+
+func _apply_ground_pbr_profile(profile: String) -> void:
+	var is_perf: bool = (profile == "performance")
+	var is_qual: bool = (profile == "quality")
+	for entry: Dictionary in _ground_pbr_mats:
+		var mat := entry.get("mat", null) as StandardMaterial3D
+		if mat == null:
+			continue
+		if is_perf:
+			mat.normal_enabled = false
+			mat.roughness_texture = null
+			mat.roughness = float(entry["roughness_scalar"])
+			mat.ao_enabled = false
+			continue
+		var n_tex := entry.get("normal_tex", null) as Texture2D
+		mat.normal_enabled = (n_tex != null)
+		if n_tex != null:
+			mat.normal_texture = n_tex
+			var base_n: float = float(entry["normal_scale"])
+			mat.normal_scale = base_n * 1.15 if is_qual else base_n
+		var r_tex := entry.get("roughness_tex", null) as Texture2D
+		if r_tex != null:
+			mat.roughness_texture = r_tex
+			mat.roughness = 1.0
+		else:
+			mat.roughness_texture = null
+			mat.roughness = float(entry["roughness_scalar"])
+		var ao_tex := entry.get("ao_tex", null) as Texture2D
+		mat.ao_enabled = (ao_tex != null)
+		if ao_tex != null:
+			mat.ao_texture = ao_tex
+			mat.ao_on_uv2 = false
+			mat.ao_light_affect = float(entry["ao_light_affect"])
+
+
 func _ready() -> void:
 	schema = SchemaScript.new()
 	cam_solver = CameraScript.new()
-	if ResourceLoader.exists(FONT_PATH):
+	var f: Font = _get_hud_font(700)
+	if f != null:
+		_cairo_font = f
+	elif ResourceLoader.exists(FONT_PATH):
 		var loaded_font: Resource = load(FONT_PATH)
 		if loaded_font is Font:
 			_cairo_font = loaded_font
@@ -219,6 +351,7 @@ func _ready() -> void:
 	_build_ghost_holder()
 	_build_hud()
 	_apply_time_of_day_visuals(current_time_of_day)
+	_apply_quality_profile()
 	_snap_camera_to_explore_default()
 	_refresh_hud()
 
@@ -295,7 +428,77 @@ func _save_city_state() -> void:
 		gs.call("update_city_state", city_state)
 
 
+func _register_ground_pbr_mat(
+	mat: StandardMaterial3D,
+	normal_tex: Texture2D,
+	normal_scale: float,
+	roughness_tex: Texture2D,
+	roughness_scalar: float,
+	ao_tex: Texture2D = null,
+	ao_light_affect: float = 0.0
+) -> StandardMaterial3D:
+	_ground_pbr_mats.append({
+		"mat": mat,
+		"normal_tex": normal_tex,
+		"normal_scale": normal_scale,
+		"roughness_tex": roughness_tex,
+		"roughness_scalar": roughness_scalar,
+		"ao_tex": ao_tex,
+		"ao_light_affect": ao_light_affect,
+	})
+	return mat
+
+
+func _make_kingdom_sandstone_mat(
+	albedo_color: Color,
+	uv_scale: Vector3,
+	normal_scale: float = 0.78,
+	roughness_scalar: float = 0.84,
+	ao_light_affect: float = 0.26
+) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	var alb_tex: Texture2D = MaterialLib.get_texture(MaterialLib.TEX_SANDSTONE_EGY)
+	m.albedo_color = albedo_color
+	m.roughness = roughness_scalar
+	m.metallic = 0.02
+	m.uv1_scale = uv_scale
+	if alb_tex != null:
+		m.albedo_texture = alb_tex
+		return _register_ground_pbr_mat(
+			m,
+			MaterialLib.get_texture(MaterialLib.TEX_SANDSTONE_N),
+			normal_scale,
+			MaterialLib.get_texture(MaterialLib.TEX_SANDSTONE_R),
+			roughness_scalar,
+			MaterialLib.get_texture(MaterialLib.TEX_SANDSTONE_AO),
+			ao_light_affect
+		)
+	m.albedo_texture = _make_plaza_tile_texture()
+	return m
+
+
+func _make_kingdom_stone_mat(
+	albedo_color: Color,
+	uv_scale: Vector3,
+	roughness_scalar: float = 0.85,
+	normal_scale: float = 0.55,
+	use_roughness_tex: bool = true
+) -> StandardMaterial3D:
+	var m := _make_mat(albedo_color, roughness_scalar, 0.02)
+	m.uv1_scale = uv_scale
+	var r_tex: Texture2D = MaterialLib.get_texture(MaterialLib.TEX_STONE_R) if use_roughness_tex else null
+	return _register_ground_pbr_mat(
+		m,
+		MaterialLib.get_texture(MaterialLib.TEX_STONE_N),
+		normal_scale,
+		r_tex,
+		roughness_scalar
+	)
+
+
 func _setup_materials() -> void:
+	_ground_pbr_mats.clear()
+
 	_water_mat_nile = StandardMaterial3D.new()
 	_water_mat_nile.albedo_color = Color(0.06, 0.44, 0.66, 0.94)
 	_water_mat_nile.roughness = 0.14
@@ -313,6 +516,30 @@ func _setup_materials() -> void:
 	_water_mat_fountain.emission_enabled = true
 	_water_mat_fountain.emission = Color(0.08, 0.58, 0.68)
 	_water_mat_fountain.emission_energy_multiplier = 0.35
+
+	_water_caustics_nile = MaterialLib.create_water_caustics_material(
+		Color(0.05, 0.36, 0.56, 0.94),
+		Color(0.12, 0.62, 0.72, 0.94),
+		0.24,
+		0.038
+	)
+	_water_caustics_nile.set_shader_parameter("uv_scale", 8.0)
+
+	_water_caustics_fountain = MaterialLib.create_water_caustics_material(
+		Color(0.08, 0.58, 0.72, 0.88),
+		Color(0.18, 0.80, 0.86, 0.88),
+		0.28,
+		0.055
+	)
+	_water_caustics_fountain.set_shader_parameter("uv_scale", 3.2)
+
+	_sandstone_road_mat = _make_kingdom_sandstone_mat(
+		Color(0.95, 0.86, 0.70),
+		Vector3(1.0, 1.0, 1.0),
+		0.72,
+		0.78,
+		0.24
+	)
 
 	_ghost_mat_valid = StandardMaterial3D.new()
 	_ghost_mat_valid.albedo_color = Color(0.16, 0.88, 0.42, 0.56)
@@ -337,6 +564,8 @@ func _setup_camera_and_lighting() -> void:
 	_camera.far = 220.0
 	add_child(_camera)
 
+	var is_compat: bool = OS.has_feature("web") or RenderingServer.get_current_rendering_method() == "gl_compatibility"
+
 	_world_env = WorldEnvironment.new()
 	_world_env.name = "KingdomWorldEnv"
 	var env := Environment.new()
@@ -348,23 +577,23 @@ func _setup_camera_and_lighting() -> void:
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.72, 0.78, 0.86)
 	env.ambient_light_energy = 0.24
-	if OS.has_feature("web"):
-		env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
-	else:
-		env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED if is_compat else Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 0.72
+	env.tonemap_exposure = 0.76
 	env.fog_enabled = true
-	env.fog_density = 0.0018
+	env.fog_density = 0.0014
 	_world_env.environment = env
 	add_child(_world_env)
 
 	_sun = DirectionalLight3D.new()
 	_sun.name = "SunLight"
 	_sun.shadow_enabled = true
-	_sun.directional_shadow_max_distance = 75.0
-	if OS.has_feature("web"):
-		_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	_sun.directional_shadow_max_distance = 58.0
+	_sun.shadow_bias = 0.03
+	_sun.shadow_normal_bias = 1.2
+	_sun.directional_shadow_fade_start = 0.82
+	_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	_sun.shadow_blur = 1.5
 	add_child(_sun)
 
 	_fill_light = DirectionalLight3D.new()
@@ -621,11 +850,11 @@ func _make_joy_knob_texture() -> Texture2D:
 
 
 func _build_environment() -> void:
-	# 1. Vast golden Egyptian desert terrain
+	# 1. Vast golden Egyptian desert terrain (matte sand with subtle wind-ripple normal)
 	var desert := MeshInstance3D.new()
 	var d_mesh := BoxMesh.new()
 	d_mesh.size = Vector3(200.0, 0.2, 200.0)
-	d_mesh.material = _make_mat(Color(0.87, 0.72, 0.49), 0.94)
+	d_mesh.material = _make_kingdom_stone_mat(Color(0.87, 0.72, 0.49), Vector3(26.0, 26.0, 1.0), 0.94, 0.30, false)
 	desert.mesh = d_mesh
 	desert.position = Vector3(0.0, -0.18, 0.0)
 	_env_root.add_child(desert)
@@ -639,45 +868,56 @@ func _build_environment() -> void:
 	lawn.position = Vector3(-2.5, -0.07, 0.0)
 	_env_root.add_child(lawn)
 
-	# 3. Core Plaza sunlit travertine tile courtyard matching core_plaza [-17.5..13.5] x [-17.5..17.5]
+	# 3. Core Plaza sunlit sandstone courtyard matching core_plaza [-17.5..13.5] x [-17.5..17.5]
+	var is_compat_k: bool = OS.has_feature("web") or RenderingServer.get_current_rendering_method() == "gl_compatibility"
 	var plaza := MeshInstance3D.new()
 	var p_mesh := BoxMesh.new()
 	p_mesh.size = Vector3(31.0, 0.06, 35.0)
-	var p_mat := _make_mat(Color(0.96, 0.93, 0.88), 0.78)
-	p_mat.albedo_texture = _make_plaza_tile_texture()
-	p_mat.uv1_scale = Vector3(11.0, 12.5, 1.0)
-	p_mesh.material = p_mat
+	p_mesh.material = _make_kingdom_sandstone_mat(
+		Color(0.96, 0.91, 0.82),
+		Vector3(16.0, 18.0, 1.0),
+		0.52,
+		0.86,
+		0.18
+	)
 	plaza.mesh = p_mesh
 	plaza.position = Vector3(-2.0, -0.03, 0.0)
 	_env_root.add_child(plaza)
 
 	# Decorative sandstone curb framing core_plaza
-	var curb_mat: StandardMaterial3D = _make_mat(Color(0.76, 0.62, 0.40), 0.82)
-	_add_curb_strip(Vector3(-2.0, 0.03, -17.5), Vector3(31.4, 0.14, 0.55), curb_mat)
-	_add_curb_strip(Vector3(-2.0, 0.03, 17.5), Vector3(31.4, 0.14, 0.55), curb_mat)
-	_add_curb_strip(Vector3(-17.5, 0.03, 0.0), Vector3(0.55, 0.14, 35.4), curb_mat)
-	_add_curb_strip(Vector3(13.5, 0.03, 0.0), Vector3(0.55, 0.14, 35.4), curb_mat)
+	var curb_x_mat: StandardMaterial3D = _make_kingdom_stone_mat(Color(0.76, 0.62, 0.40), Vector3(7.8, 0.2, 1.0), 0.82, 0.52, true)
+	var curb_z_mat: StandardMaterial3D = _make_kingdom_stone_mat(Color(0.76, 0.62, 0.40), Vector3(0.2, 8.8, 1.0), 0.82, 0.52, true)
+	_add_curb_strip(Vector3(-2.0, 0.03, -17.5), Vector3(31.4, 0.14, 0.55), curb_x_mat)
+	_add_curb_strip(Vector3(-2.0, 0.03, 17.5), Vector3(31.4, 0.14, 0.55), curb_x_mat)
+	_add_curb_strip(Vector3(-17.5, 0.03, 0.0), Vector3(0.55, 0.14, 35.4), curb_z_mat)
+	_add_curb_strip(Vector3(13.5, 0.03, 0.0), Vector3(0.55, 0.14, 35.4), curb_z_mat)
 
-	# Mosaic radial medallion ring around central fountain (matching approved Kingdom look)
+	# Mosaic radial medallion ring around central fountain (cleanly tiered above spokes)
 	var medallion := MeshInstance3D.new()
 	var med_mesh := CylinderMesh.new()
 	med_mesh.top_radius = 4.65
 	med_mesh.bottom_radius = 4.75
-	med_mesh.height = 0.018
+	med_mesh.height = 0.022
 	med_mesh.radial_segments = 48
-	med_mesh.material = _make_mat(Color(0.90, 0.82, 0.66), 0.72)
+	med_mesh.material = _make_kingdom_sandstone_mat(
+		Color(0.94, 0.88, 0.76),
+		Vector3(3.6, 3.6, 1.0),
+		0.48,
+		0.80,
+		0.16
+	)
 	medallion.mesh = med_mesh
-	medallion.position = Vector3(0.0, 0.005, 0.0)
+	medallion.position = Vector3(0.0, 0.008, 0.0)
 	_env_root.add_child(medallion)
 
-	var gold_ring_mat: StandardMaterial3D = _make_mat(Color(0.96, 0.76, 0.18), 0.34, 0.62)
+	var gold_ring_mat: StandardMaterial3D = _make_mat(Color(0.92, 0.70, 0.16), 0.36, 0.26 if is_compat_k else 0.58)
 	var gold_inner_ring := MeshInstance3D.new()
 	var gir_mesh := TorusMesh.new()
 	gir_mesh.inner_radius = 3.22
 	gir_mesh.outer_radius = 3.52
 	gir_mesh.material = gold_ring_mat
 	gold_inner_ring.mesh = gir_mesh
-	gold_inner_ring.position = Vector3(0.0, 0.014, 0.0)
+	gold_inner_ring.position = Vector3(0.0, 0.020, 0.0)
 	gold_inner_ring.scale = Vector3(1.0, 0.14, 1.0)
 	_env_root.add_child(gold_inner_ring)
 
@@ -685,32 +925,41 @@ func _build_environment() -> void:
 	var lr_mesh := TorusMesh.new()
 	lr_mesh.inner_radius = 3.52
 	lr_mesh.outer_radius = 3.96
-	lr_mesh.material = _make_mat(Color(0.08, 0.30, 0.76), 0.48, 0.16)
+	lr_mesh.material = _make_mat(Color(0.08, 0.30, 0.76), 0.50, 0.14)
 	lapis_ring.mesh = lr_mesh
-	lapis_ring.position = Vector3(0.0, 0.015, 0.0)
+	lapis_ring.position = Vector3(0.0, 0.021, 0.0)
 	lapis_ring.scale = Vector3(1.0, 0.14, 1.0)
 	_env_root.add_child(lapis_ring)
 
-	# Radial golden sun-ray spokes radiating from fountain to outer ring
-	var spoke_mat: StandardMaterial3D = _make_mat(Color(0.84, 0.71, 0.47), 0.72)
+	# Radial golden sun-ray spokes cleanly starting OUTSIDE the medallion rim (no seam clipping)
+	var spoke_mat: StandardMaterial3D = _make_kingdom_stone_mat(Color(0.84, 0.71, 0.47), Vector3(0.35, 1.4, 1.0), 0.78, 0.38, true)
 	for s_i: int in range(8):
 		var sa: float = (TAU / 8.0) * float(s_i)
 		var spoke := MeshInstance3D.new()
 		var sp_bm := BoxMesh.new()
-		sp_bm.size = Vector3(0.28, 0.014, 4.35)
+		sp_bm.size = Vector3(0.30, 0.012, 2.45)
 		sp_bm.material = spoke_mat
 		spoke.mesh = sp_bm
-		spoke.position = Vector3(sin(sa) * 4.95, 0.010, cos(sa) * 4.95)
+		spoke.position = Vector3(sin(sa) * 5.95, 0.006, cos(sa) * 5.95)
 		spoke.rotation.y = sa
 		_env_root.add_child(spoke)
 
-	# Royal North-South avenue carpet from fountain toward Royal Palace & south entrance
-	_add_curb_strip(Vector3(0.0, 0.012, -6.9), Vector3(2.8, 0.025, 6.2), _make_mat(Color(0.09, 0.31, 0.78), 0.52))
-	_add_curb_strip(Vector3(-1.45, 0.015, -6.9), Vector3(0.16, 0.03, 6.2), _make_mat(Color(0.96, 0.78, 0.22), 0.35, 0.75))
-	_add_curb_strip(Vector3(1.45, 0.015, -6.9), Vector3(0.16, 0.03, 6.2), _make_mat(Color(0.96, 0.78, 0.22), 0.35, 0.75))
-	_add_curb_strip(Vector3(0.0, 0.011, 9.6), Vector3(2.6, 0.018, 13.0), _make_mat(Color(0.80, 0.67, 0.45), 0.78))
-	_add_curb_strip(Vector3(-1.35, 0.013, 9.6), Vector3(0.14, 0.022, 13.0), _make_mat(Color(0.94, 0.76, 0.24), 0.42, 0.52))
-	_add_curb_strip(Vector3(1.35, 0.013, 9.6), Vector3(0.14, 0.022, 13.0), _make_mat(Color(0.94, 0.76, 0.24), 0.42, 0.52))
+	# Royal North-South avenue carpet cleanly starting outside medallion perimeter (z <= -4.75)
+	var gold_trim_mat: StandardMaterial3D = _make_mat(Color(0.92, 0.72, 0.20), 0.38, 0.28 if is_compat_k else 0.62)
+	_add_curb_strip(Vector3(0.0, 0.012, -7.45), Vector3(2.8, 0.022, 5.2), _make_mat(Color(0.09, 0.31, 0.78), 0.54))
+	_add_curb_strip(Vector3(-1.45, 0.014, -7.45), Vector3(0.16, 0.026, 5.2), gold_trim_mat)
+	_add_curb_strip(Vector3(1.45, 0.014, -7.45), Vector3(0.16, 0.026, 5.2), gold_trim_mat)
+	_add_curb_strip(Vector3(0.0, 0.014, -4.85), Vector3(3.06, 0.026, 0.16), gold_trim_mat)
+	var south_avenue_mat: StandardMaterial3D = _make_kingdom_sandstone_mat(
+		Color(0.92, 0.84, 0.70),
+		Vector3(2.0, 6.0, 1.0),
+		0.56,
+		0.82,
+		0.18
+	)
+	_add_curb_strip(Vector3(0.0, 0.010, 10.6), Vector3(2.6, 0.016, 11.4), south_avenue_mat)
+	_add_curb_strip(Vector3(-1.35, 0.012, 10.6), Vector3(0.14, 0.020, 11.4), gold_trim_mat)
+	_add_curb_strip(Vector3(1.35, 0.012, 10.6), Vector3(0.14, 0.020, 11.4), gold_trim_mat)
 
 	# Subtle dashed/outlined boundaries for expandable zones
 	var zone_mat: StandardMaterial3D = _make_mat(Color(0.95, 0.78, 0.28), 0.5, 0.4)
@@ -764,6 +1013,7 @@ func _build_central_fountain() -> void:
 	_fountain_crystals.clear()
 	_fountain_ripples.clear()
 	_fountain_sparkles.clear()
+	_fountain_glb_water_surfaces.clear()
 
 	var water_y: float = 0.74
 	var water_radius: float = 2.24
@@ -801,6 +1051,7 @@ func _build_central_fountain() -> void:
 							mat_name_low = mname.to_lower()
 							if mname == "K_Water":
 								mi.set_surface_override_material(si, _water_mat_fountain)
+								_fountain_glb_water_surfaces.append({"mesh": mi, "surface": si})
 								var wb: Dictionary = _compute_node_aabb(mi, true)
 								if bool(wb["valid"]):
 									var wmax: Vector3 = wb["max"] as Vector3
@@ -821,24 +1072,25 @@ func _build_central_fountain() -> void:
 								crystal_mat = cm_dup
 							elif mname == "K_AmethystGlow":
 								var am_dup: StandardMaterial3D = sm_orig.duplicate() as StandardMaterial3D
-								am_dup.albedo_color = Color(0.76, 0.34, 0.96, 0.94)
+								am_dup.albedo_color = Color(0.56, 0.34, 0.78, 0.94)
 								am_dup.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-								am_dup.roughness = 0.08
-								am_dup.metallic = 0.24
+								am_dup.roughness = 0.14
+								am_dup.metallic = 0.16
 								am_dup.emission_enabled = true
-								am_dup.emission = Color(0.66, 0.22, 0.90)
-								am_dup.emission_energy_multiplier = 0.30
+								am_dup.emission = Color(0.46, 0.24, 0.68)
+								am_dup.emission_energy_multiplier = 0.14
 								mi.set_surface_override_material(si, am_dup)
 								is_crystal = true
 								crystal_mat = am_dup
 							elif mname == "K_Gold":
+								var is_c_gold: bool = OS.has_feature("web") or RenderingServer.get_current_rendering_method() == "gl_compatibility"
 								var gm_dup: StandardMaterial3D = sm_orig.duplicate() as StandardMaterial3D
-								gm_dup.albedo_color = Color(1.0, 0.80, 0.18)
-								gm_dup.metallic = 0.45
-								gm_dup.roughness = 0.22
+								gm_dup.albedo_color = Color(0.92, 0.68, 0.16)
+								gm_dup.metallic = 0.26 if is_c_gold else 0.45
+								gm_dup.roughness = 0.28 if is_c_gold else 0.22
 								gm_dup.emission_enabled = true
-								gm_dup.emission = Color(0.95, 0.68, 0.10)
-								gm_dup.emission_energy_multiplier = 0.14
+								gm_dup.emission = Color(0.88, 0.62, 0.10)
+								gm_dup.emission_energy_multiplier = 0.10
 								mi.set_surface_override_material(si, gm_dup)
 							elif mname == "K_Marble":
 								var mb_dup: StandardMaterial3D = sm_orig.duplicate() as StandardMaterial3D
@@ -890,6 +1142,7 @@ func _build_central_fountain() -> void:
 	lower_water.mesh = lw_mesh
 	lower_water.position = Vector3(0.0, water_y - 0.004, 0.0)
 	fountain_root.add_child(lower_water)
+	_fountain_water_mesh = lower_water
 
 	# Animated water ripple rings radiating gently above the turquoise basin
 	for r_i: int in range(2):
@@ -1079,9 +1332,10 @@ func _build_nile_and_feluccas() -> void:
 	nile.mesh = nm
 	nile.position = Vector3(31.5, -0.02, 0.0)
 	_env_root.add_child(nile)
+	_nile_water_mesh = nile
 
 	# Sandstone embankment wall separating East Oasis from the Nile
-	var bank_mat: StandardMaterial3D = _make_mat(Color(0.82, 0.69, 0.47), 0.85)
+	var bank_mat: StandardMaterial3D = _make_kingdom_stone_mat(Color(0.82, 0.69, 0.47), Vector3(0.3, 28.0, 1.0), 0.85, 0.58, true)
 	_add_curb_strip(Vector3(24.4, 0.16, 0.0), Vector3(0.95, 0.55, 110.0), bank_mat)
 	_add_curb_strip(Vector3(38.6, 0.16, 0.0), Vector3(0.95, 0.55, 110.0), bank_mat)
 
@@ -1331,7 +1585,7 @@ func _make_road_slab(is_royal: bool) -> Node3D:
 	var base := MeshInstance3D.new()
 	var bm := BoxMesh.new()
 	bm.size = Vector3(2.45, 0.08, 2.45)
-	bm.material = _make_mat(Color(0.11, 0.34, 0.76) if is_royal else Color(0.89, 0.76, 0.52), 0.65)
+	bm.material = _make_mat(Color(0.11, 0.34, 0.76), 0.65) if is_royal else (_sandstone_road_mat if _sandstone_road_mat != null else _make_mat(Color(0.89, 0.76, 0.52), 0.65))
 	base.mesh = bm
 	base.position.y = 0.04
 	n.add_child(base)
@@ -1878,8 +2132,9 @@ func _style_button(btn: Button, bg: Color, border: Color, text_col: Color = Colo
 	btn.add_theme_constant_override("outline_size", 4)
 	btn.add_theme_color_override("font_disabled_color", Color(0.75, 0.78, 0.82, 0.85))
 	btn.add_theme_font_size_override("font_size", font_size)
-	if _cairo_font != null:
-		btn.add_theme_font_override("font", _cairo_font)
+	var hud_font: Font = _get_hud_font(700)
+	if hud_font != null:
+		btn.add_theme_font_override("font", hud_font)
 
 
 func _fmt_int(val: int) -> String:
@@ -1910,8 +2165,9 @@ func _make_hud_label(font_size: int, color: Color) -> Label:
 	lbl.add_theme_color_override("font_outline_color", Color(0.03, 0.10, 0.28, 0.85))
 	lbl.add_theme_constant_override("outline_size", 4)
 	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	if _cairo_font != null:
-		lbl.add_theme_font_override("font", _cairo_font)
+	var hud_font: Font = _get_hud_font(700)
+	if hud_font != null:
+		lbl.add_theme_font_override("font", hud_font)
 	return lbl
 
 
@@ -2311,6 +2567,24 @@ func _update_build_card_highlights() -> void:
 		)
 
 
+func _apply_hud_fonts() -> void:
+	var hud_font: Font = _get_hud_font(700)
+	var num_font: Font = _get_hud_font(700, true)
+	if hud_font != null:
+		_cairo_font = hud_font
+	for ctl: Control in [
+		_lbl_title, _lbl_inspect_name, _lbl_inspect_level, _lbl_build_status,
+		_btn_time, _btn_home, _btn_dock_home, _btn_collection, _btn_arena, _btn_build,
+		_btn_inspect_upgrade, _btn_inspect_move, _btn_inspect_back,
+		_btn_build_rotate, _btn_build_confirm, _btn_build_cancel
+	]:
+		if ctl != null and hud_font != null:
+			ctl.add_theme_font_override("font", hud_font)
+	for num_lbl: Control in [_lbl_gold, _lbl_gems, _lbl_hearts]:
+		if num_lbl != null and num_font != null:
+			num_lbl.add_theme_font_override("font", num_font)
+
+
 func _refresh_hud() -> void:
 	if _lbl_title == null:
 		return
@@ -2322,6 +2596,7 @@ func _refresh_hud() -> void:
 		_inspect_card.layout_direction = Control.LAYOUT_DIRECTION_RTL if is_ar else Control.LAYOUT_DIRECTION_LTR
 	if _build_bar != null:
 		_build_bar.layout_direction = Control.LAYOUT_DIRECTION_RTL if is_ar else Control.LAYOUT_DIRECTION_LTR
+	_apply_hud_fonts()
 
 	_lbl_title.text = _tr_text("kingdom_title")
 	_btn_home.text = ""
@@ -2390,6 +2665,7 @@ func _refresh_inspect_card() -> void:
 
 func _enter_tree() -> void:
 	if _lbl_title != null:
+		call_deferred("_apply_quality_profile")
 		call_deferred("_populate_build_cards")
 		call_deferred("_refresh_hud")
 
@@ -2397,6 +2673,7 @@ func _enter_tree() -> void:
 func _on_gamestate_changed() -> void:
 	if not is_inside_tree():
 		return
+	_apply_quality_profile()
 	_refresh_hud()
 
 
@@ -2452,6 +2729,14 @@ func _apply_time_of_day_visuals(mode: String) -> void:
 		lantern_energy = 1.4
 		_water_mat_fountain.emission_energy_multiplier = 0.36
 		_water_mat_nile.emission_energy_multiplier = 0.20
+		if _water_caustics_nile != null:
+			_water_caustics_nile.set_shader_parameter("base_color", Color(0.07, 0.25, 0.44, 0.94))
+			_water_caustics_nile.set_shader_parameter("shallow_color", Color(0.28, 0.48, 0.58, 0.94))
+			_water_caustics_nile.set_shader_parameter("sky_tint", Color(0.95, 0.62, 0.38, 1.0))
+		if _water_caustics_fountain != null:
+			_water_caustics_fountain.set_shader_parameter("base_color", Color(0.09, 0.44, 0.58, 0.88))
+			_water_caustics_fountain.set_shader_parameter("shallow_color", Color(0.32, 0.66, 0.72, 0.88))
+			_water_caustics_fountain.set_shader_parameter("sky_tint", Color(0.98, 0.70, 0.46, 1.0))
 	elif mode == "night":
 		_sky_mat.sky_top_color = Color(0.03, 0.06, 0.18)
 		_sky_mat.sky_horizon_color = Color(0.11, 0.20, 0.42)
@@ -2471,6 +2756,14 @@ func _apply_time_of_day_visuals(mode: String) -> void:
 		lantern_energy = 2.6
 		_water_mat_fountain.emission_energy_multiplier = 0.58
 		_water_mat_nile.emission_energy_multiplier = 0.28
+		if _water_caustics_nile != null:
+			_water_caustics_nile.set_shader_parameter("base_color", Color(0.02, 0.14, 0.28, 0.95))
+			_water_caustics_nile.set_shader_parameter("shallow_color", Color(0.06, 0.28, 0.44, 0.95))
+			_water_caustics_nile.set_shader_parameter("sky_tint", Color(0.28, 0.46, 0.76, 1.0))
+		if _water_caustics_fountain != null:
+			_water_caustics_fountain.set_shader_parameter("base_color", Color(0.04, 0.30, 0.46, 0.90))
+			_water_caustics_fountain.set_shader_parameter("shallow_color", Color(0.12, 0.56, 0.70, 0.90))
+			_water_caustics_fountain.set_shader_parameter("sky_tint", Color(0.42, 0.68, 0.95, 1.0))
 	else:
 		# Rich sunlit Egyptian day with crisp shadow contrast & zero white blowout
 		_sky_mat.sky_top_color = Color(0.12, 0.48, 0.94)
@@ -2485,12 +2778,20 @@ func _apply_time_of_day_visuals(mode: String) -> void:
 		_fill_light.rotation_degrees = Vector3(-22.0, -142.0, 0.0)
 		env.ambient_light_color = Color(0.74, 0.79, 0.86)
 		env.ambient_light_energy = 0.22
-		env.tonemap_exposure = 0.68
+		env.tonemap_exposure = 0.76
 		env.fog_light_color = Color(0.66, 0.82, 0.96)
 		lantern_emit = 0.20
 		lantern_energy = 0.0
 		_water_mat_fountain.emission_energy_multiplier = 0.22
 		_water_mat_nile.emission_energy_multiplier = 0.14
+		if _water_caustics_nile != null:
+			_water_caustics_nile.set_shader_parameter("base_color", Color(0.05, 0.36, 0.56, 0.94))
+			_water_caustics_nile.set_shader_parameter("shallow_color", Color(0.12, 0.62, 0.72, 0.94))
+			_water_caustics_nile.set_shader_parameter("sky_tint", Color(0.68, 0.89, 1.0, 1.0))
+		if _water_caustics_fountain != null:
+			_water_caustics_fountain.set_shader_parameter("base_color", Color(0.08, 0.58, 0.72, 0.88))
+			_water_caustics_fountain.set_shader_parameter("shallow_color", Color(0.18, 0.80, 0.86, 0.88))
+			_water_caustics_fountain.set_shader_parameter("sky_tint", Color(0.76, 0.95, 1.0, 1.0))
 
 	for bulb_mat: StandardMaterial3D in _lantern_bulbs:
 		bulb_mat.emission_energy_multiplier = lantern_emit
