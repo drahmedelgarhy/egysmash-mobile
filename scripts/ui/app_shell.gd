@@ -2272,7 +2272,7 @@ func _refresh_home_view() -> void:
 		_lbl_play_text.add_theme_constant_override("shadow_offset_y", 5)
 		_lbl_play_text.add_theme_constant_override("shadow_outline_size", 3)
 	if _btn_play != null:
-		_btn_play.tooltip_text = _tr("play_level") % current_lv
+		_btn_play.tooltip_text = ""
 
 
 func _clear_children(container: Node) -> void:
